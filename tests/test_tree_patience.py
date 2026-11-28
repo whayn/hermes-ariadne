@@ -167,6 +167,7 @@ def test_a_single_failing_node_does_not_pause_its_lane(home, log):
     b = clocked(home, llm, now, jobs=1, retry_base=30)
     drain(b)
     # leaf 0 keeps failing, the provider works: the other leaves are not held back
+    assert ("leaf", 0) in llm.what() and log.store.jobs()[Part(0, 0)].state == "uncertain"
     assert all(Part(0, i) in log.store.nodes() for i in (1, 2, 3))
 
 
@@ -235,6 +236,64 @@ def test_a_corrupt_source_is_not_read_again_and_again(home, log, monkeypatch):
         now[0] += 3600
     assert reads == [position]  # permanent: never polled again
     assert b._next_due() is None and b.status()["unreadable"] == 1
+
+
+def test_a_summary_whose_save_failed_is_saved_later(home, log):
+    log.add(long())
+    llm = FakeLlm()
+    b = builder(home, llm, retry_base=1)
+    finish, failed = b._store.finish, []
+
+    def flaky(*args, **kwargs):
+        if not failed:
+            failed.append(1)
+            raise sqlite3.OperationalError("database is locked")
+        return finish(*args, **kwargs)
+
+    b._store.finish = flaky
+    b.start()
+    try:
+        wait_for(lambda: Part(0, 0) in log.store.nodes(), timeout=10)
+    finally:
+        b.stop()
+    assert failed and len(llm.calls) == 1  # saved again, not asked again
+
+
+def test_a_failure_whose_record_failed_is_recorded_later(home, log):
+    log.add(long())
+    b = builder(home, FakeLlm(lambda n, m, k: ConnectionError("down")), retry_base=1)
+    mark, failed = b._store.mark, []
+
+    def flaky(*args, **kwargs):
+        if not failed:
+            failed.append(1)
+            raise sqlite3.OperationalError("database is locked")
+        return mark(*args, **kwargs)
+
+    b._store.mark = flaky
+    b.start()
+    try:
+        wait_for(lambda: getattr(log.store.jobs().get(Part(0, 0)), "state", "") == "uncertain")
+    finally:
+        b.stop()
+    assert failed and log.store.jobs()[Part(0, 0)].retry_at is not None
+
+
+def test_a_success_during_a_failure_leaves_the_lane_unpaused(home, log):
+    log.add(long())
+    b = builder(home, FakeLlm())
+    part = Part(0, 0)
+    attempt = b._store.reserve(part, 10, b.owner, **CAPS)
+    b._streak["live"] = 1
+    mark = b._store.mark
+
+    def success_meanwhile(*args, **kwargs):
+        b._lane_ok("live")  # another live call succeeds while this failure is recorded
+        return mark(*args, **kwargs)
+
+    b._store.mark = success_meanwhile
+    b._uncertain(part, "TimeoutError", attempt, "live")
+    assert b._pause_until["live"] == 0.0
 
 
 # -- settings ------------------------------------------------------------------------------
@@ -310,6 +369,8 @@ def test_stop_ends_a_worker_waiting_for_a_retry_at_once(home, log):
     b.start()
     wait_for(lambda: log.store.jobs().get(Part(0, 0)) is not None)
     wait_for(lambda: b.status()["running"] == 0)
+    assert log.store.jobs()[Part(0, 0)].state == "uncertain"
+    assert b._thread is not None and b._thread.is_alive()  # waiting for the retry
     started = time.monotonic()
     b.stop(timeout=5)
     assert time.monotonic() - started < 2

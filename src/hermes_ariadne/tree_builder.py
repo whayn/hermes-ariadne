@@ -349,7 +349,11 @@ class TreeBuilder:
         # Per lane, after failed calls in a row: no new call before this clock time.
         self._pause_until = dict.fromkeys(LANES, 0.0)
         self._streak = dict.fromkeys(LANES, 0)  # consecutive failed calls in the lane
+        self._lane_epoch = dict.fromkeys(LANES, 0)  # bumped by every success or reset
         self._error_until = 0.0  # after a store/thread error: when the worker looks again
+        # Store writes that failed after a call (a node or a failure to record): saved
+        # again, in order, with the same reservation fence, before anything is planned.
+        self._unsettled: list = []
         self._calls = 0
         self._usage_known = 0
         self._usage_unknown = 0
@@ -668,10 +672,48 @@ class TreeBuilder:
 
     def _release(self, part: Part, attempt: int) -> None:
         """End a reservation whose call was never sent (it may be reserved again)."""
+        self._settle(
+            lambda: self._store.mark(part, "refused", "not_sent", owner=self.owner, attempt=attempt)
+        )
+
+    def _settle(self, write) -> bool:
+        """Run a store write that ends a reservation; on a store error keep it to run again.
+
+        A ``ValueError`` means the reservation is no longer ours (the fence): nothing to do.
+        """
         try:
-            self._store.mark(part, "refused", "not_sent", owner=self.owner, attempt=attempt)
-        except Exception:  # noqa: BLE001 - it stays reserved; the next start reconciles it
-            pass
+            write()
+            return True
+        except ValueError:
+            return True
+        except Exception as error:  # noqa: BLE001 - retried by _settle_pending
+            self._last_error = type(error).__name__
+            with self._lock:
+                self._unsettled.append(write)
+                self._error_until = self._clock() + self.settings.retry_base
+            return False
+
+    def _settle_pending(self) -> None:
+        with self._lock:
+            pending, self._unsettled = self._unsettled, []
+        for index, write in enumerate(pending):
+            try:
+                write()
+            except ValueError:
+                continue
+            except Exception as error:  # noqa: BLE001 - kept, looked at again later
+                self._last_error = type(error).__name__
+                with self._lock:
+                    self._unsettled[:0] = pending[index:]
+                    self._error_until = self._clock() + self.settings.retry_base
+                return
+
+    def _lane_ok(self, lane: str) -> None:
+        """A call in ``lane`` succeeded: the model answers again."""
+        with self._lock:
+            self._streak[lane] = 0
+            self._pause_until[lane] = 0.0
+            self._lane_epoch[lane] += 1
 
     def _uncertain(self, part: Part, error: str, attempt: int, lane: str) -> None:
         self._last_error = error
@@ -679,19 +721,22 @@ class TreeBuilder:
         with self._lock:
             self._streak[lane] += 1
             outage = self._streak[lane] >= 2  # one failing node alone is not an outage
+            epoch = self._lane_epoch[lane]
 
         def schedule(failures: int) -> float:
             due = now + self.settings.retry_delay(failures)
-            if outage:  # probe the provider once per backoff, not once per node (_plan)
-                self._pause_until[lane] = max(self._pause_until[lane], due)
+            with self._lock:
+                # probe the provider once per backoff, not once per node (_plan); a
+                # success meanwhile (a new epoch) means the model answers: no pause
+                if outage and self._lane_epoch[lane] == epoch:
+                    self._pause_until[lane] = max(self._pause_until[lane], due)
             return due
 
-        try:
-            self._store.mark(
+        self._settle(
+            lambda: self._store.mark(
                 part, "uncertain", error[:100], owner=self.owner, attempt=attempt, schedule=schedule
             )
-        except Exception:  # noqa: BLE001 - it stays reserved; the next start reconciles it
-            pass
+        )
 
     def _count_usage(self, result) -> None:
         total = getattr(getattr(result, "usage", None), "total_tokens", 0)
@@ -712,9 +757,7 @@ class TreeBuilder:
         try:
             outcome = self._build(job, worker, held)
             if outcome == "built":
-                with self._lock:  # the model answers again
-                    self._streak[job.lane] = 0
-                    self._pause_until[job.lane] = 0.0
+                self._lane_ok(job.lane)
             return outcome
         except Exception as error:  # noqa: BLE001 - a store failure must not kill the worker
             self._last_error = type(error).__name__
@@ -770,20 +813,28 @@ class TreeBuilder:
                 return "uncertain"
             self._count_usage(result)
             line = _clean(raw or "")
+            text = None
             if not line:  # a refusal: the best earlier line, else the source clipped
                 best = min(lines, key=utf8_size) if lines else pt.flat(source)
-                store.finish(part, pt.cut(best, s.node_bytes), owner=self.owner, attempt=attempt)
-                return "built"
-            if utf8_size(line) <= s.node_bytes:
-                store.finish(part, line, owner=self.owner, attempt=attempt)
-                return "built"
-            lines.append(line)
-            if turn + 1 == job.tries:
-                best = pt.cut(min(lines, key=utf8_size), s.node_bytes)
-                store.finish(part, best, owner=self.owner, attempt=attempt)
-                return "built"
+                text = pt.cut(best, s.node_bytes)
+            elif utf8_size(line) <= s.node_bytes:
+                text = line
+            else:
+                lines.append(line)
+                if turn + 1 == job.tries:
+                    text = pt.cut(min(lines, key=utf8_size), s.node_bytes)
+            if text is not None:
+                saved = self._settle(
+                    lambda t=text, a=attempt: store.finish(part, t, owner=self.owner, attempt=a)
+                )
+                return "built" if saved else "error"
             # a definitive answer: ask again
-            store.mark(part, "refused", "over_limit", owner=self.owner, attempt=attempt)
+            if not self._settle(
+                lambda a=attempt: store.mark(
+                    part, "refused", "over_limit", owner=self.owner, attempt=a
+                )
+            ):
+                return "error"
         return "held"  # pragma: no cover - the loop always returns
 
     # -- synchronous pass ------------------------------------------------------------
@@ -804,6 +855,7 @@ class TreeBuilder:
         """
         if not self._recovered:
             self.recover()
+        self._settle_pending()
         with self._plan_lock:
             plan = self._plan({lane: self.settings.jobs for lane in LANES})
         report = {"fits": plan.fits, "built": 0, "calls": 0, "uncertain": 0, "held": plan.held}
@@ -826,9 +878,8 @@ class TreeBuilder:
     def retry(self, parts=None) -> list[Part]:
         """Ask uncertain jobs now (all when ``parts`` is None), resetting their backoff.
         Also lifts the pause after a failure. Does not wake the worker."""
-        with self._lock:
-            self._pause_until = dict.fromkeys(LANES, 0.0)
-            self._streak = dict.fromkeys(LANES, 0)
+        for lane in LANES:
+            self._lane_ok(lane)
         return self._store.retry(parts)
 
     # -- background worker -----------------------------------------------------------
@@ -973,6 +1024,7 @@ class TreeBuilder:
         """Plan and launch what has room; whether work is running or was just done."""
         launched, fits = 0, 0
         self._error_until = 0.0  # set again below if the store still fails
+        self._settle_pending()
         with self._lock:
             room = {
                 lane: self.settings.jobs - sum(1 for v in self._inflight.values() if v == lane)

@@ -95,7 +95,8 @@ informational, not a cap. Large imports and the first backfill can mean
 thousands of calls; the first real run made about 210 calls (~2.1M tokens) for
 215 messages.
 
-Failed summaries never stop the tree, they only delay it (as in UniiChat). A
+Failed summaries never stop the tree, they only delay it (as in UniiChat),
+except a summary that fails every time (see the cost below). A
 summary call that fails (provider error, timeout after `timeout` seconds, an
 unusable answer) is asked again after `retry_base` seconds (30), doubling with
 each consecutive failure up to `retry_max` (3600); the schedule survives

@@ -354,8 +354,8 @@ def main():
         start, last = time.perf_counter(), None
         while time.perf_counter() - start < limit:
             last = tree_status() or {}
-            if not last.get("pending_ready") and not last.get("running"):
-                break
+            if not (last.get("pending_ready") or last.get("running") or last.get("retrying")):
+                break  # a failed summary waiting for its retry is not done yet
             time.sleep(2)
         return {"seconds": round(time.perf_counter() - start, 1), "status": last}
 
