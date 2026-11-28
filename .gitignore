@@ -22,3 +22,6 @@ archives/
 *.bundle
 *.pem
 *.key
+
+# Local agent workspace (venv, transcripts, archives, notes); never committed
+/.hermes/
