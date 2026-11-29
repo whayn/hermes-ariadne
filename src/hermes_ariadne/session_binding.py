@@ -9,8 +9,9 @@ the rolling journal, pins and preparation state. Behaviour is unchanged:
   switch or an archive refusal revokes in-flight work;
 * archive admission (``private_paths.archive_path``) before EventStore opens or creates SQLite
   files, and observation of the session's canonical SessionDB rows into the archive;
-* the request correspondence proof ``_validated_anchor`` (``host_request``);
-* declines (``_decline``) and the sticky ``unsupported_carrier`` refusal;
+* the request correspondence check ``_validated_anchor`` (``host_request.correspond``:
+  roles, tool-call ids and stored uids line up; every other field is opaque, #83);
+* declines (``_decline``), judged per request: nothing disables selection for a session;
 * diagnostics: ``_note`` only queues (names and exception types, never content);
   ``_flushing`` public entry points emit them after the engine lock is released.
 
@@ -25,43 +26,16 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock, RLock
-from types import SimpleNamespace
 from typing import Any
 
 from agent.context_engine import ContextEngine
 
-from .host_request import (
-    _REASONING_CARRIERS,
-    POLICY_ID,
-    ReasoningReplayPolicy,
-    _admit_messages,
-    _comparison,
-    _exact_occurrences,
-    _exact_payloads,
-    _leading,
-    _reasoning_permissions,
-    _require_reasoning_policy,
-    _uids,
-    incoming_anchor,
-)
+from .host_request import correspond
 from .private_paths import archive_path
-from .store import canonical_json
 
 logger = logging.getLogger(__name__)
 _NOTE_TOKEN = re.compile(r"[^A-Za-z0-9_.=-]")
 _MAX_PENDING_NOTES = 64
-
-
-def _refused_carrier(error):
-    """The reasoning carrier key a validation refusal named, if any (cause chain, bounded)."""
-    for _ in range(8):
-        if error is None:
-            return None
-        carrier = getattr(error, "carrier", None)
-        if carrier in _REASONING_CARRIERS:
-            return carrier  # A fixed key name: safe for status and logs.
-        error = error.__cause__ or error.__context__
-    return None
 
 
 def _flushing(method):
@@ -77,42 +51,6 @@ def _flushing(method):
     return wrapper
 
 
-def bound_reasoning_policy(model, base_url, provider, api_mode):
-    """The Codex Responses replay policy of the agent's bound route, or None.
-
-    These are the agent's bound labels, NOT effective per-request wire data. Invoke
-    native profile lookup in this callback's Hermes home/context; never borrow a probe
-    registry, cache a URL, or inspect credentials.
-    """
-    if any(
-        type(value) is not str or not value.strip()
-        for value in (model, base_url, provider, api_mode)
-    ):
-        return None
-    if provider != "openai-codex" or api_mode != "codex_responses":
-        return None
-    try:
-        from agent.codex_responses_adapter import (
-            _classify_responses_issuer,
-            _wire_model_identity,
-            classify_responses_route,
-        )
-        from agent.safe_worker_policy import safe_worker_enabled
-
-        if safe_worker_enabled():  # Native lookup deliberately bypasses profiles here.
-            return None
-        flags = classify_responses_route(SimpleNamespace(provider=provider, base_url=base_url))
-        issuer = _classify_responses_issuer(base_url=base_url, **flags._asdict())
-        normalized = _wire_model_identity(model)
-        if type(normalized) is not str:
-            return None
-        policy = ReasoningReplayPolicy(issuer, normalized)
-        _require_reasoning_policy(policy)
-        return policy
-    except Exception:
-        return None
-
-
 @dataclass(frozen=True)
 class _Scope:
     epoch: int
@@ -121,8 +59,6 @@ class _Scope:
     store: Any
     db: Any
     session_id: Any
-    policy: Any
-    route_labels: tuple
 
 
 class SessionBoundEngine(ContextEngine):
@@ -140,16 +76,12 @@ class SessionBoundEngine(ContextEngine):
         self._skipped = 0
         self._lock = RLock()
         self._generation = self._route_revision = 0
-        self._profile_home = self._home = self._reasoning_policy = None
+        self._profile_home = self._home = None
         self._selection = {
             "status": "not_initialized",
             "provider_fit_verified": False,
             "host_fallback": "original_request_on_decline",
         }
-        self._route_labels = ("unbound", "unbound")
-        # Sticky per session binding: a refused reasoning carrier stays in canonical history
-        # (or is re-added to every assembled request), so retrying would only refuse again.
-        self._carrier = None
         self._selected_incoming = None  # uid of the user turn whose request was last selected
         self._notes = []
         self._notes_lock = Lock()
@@ -166,8 +98,6 @@ class SessionBoundEngine(ContextEngine):
                 self._store,
                 self._session_db,
                 self._session_id,
-                self._reasoning_policy,
-                self._route_labels,
             )
 
     def _current(self, scope):
@@ -182,20 +112,8 @@ class SessionBoundEngine(ContextEngine):
         self, model, context_length, base_url="", api_key="", provider="", api_mode=""
     ):
         with self._lock:
-            self._route_revision += 1
-            revision = self._route_revision
-            self._reasoning_policy = None
-            self._route_labels = (str(provider or "unbound"), str(model or "unbound"))
+            self._route_revision += 1  # a new route revokes in-flight selections
             super().update_model(model, context_length, base_url, api_key, provider, api_mode)
-        # Reuse the audited native classifier, never an alternate route registry.
-        policy = self._bound_reasoning_policy(model, base_url, provider, api_mode)
-        with self._lock:
-            if revision == self._route_revision:
-                self._reasoning_policy = policy
-                if policy:
-                    self._route_labels = (policy.issuer_kind, policy.issuer_model)
-
-    _bound_reasoning_policy = staticmethod(bound_reasoning_policy)
 
     # -- diagnostics -------------------------------------------------------------------
 
@@ -235,19 +153,13 @@ class SessionBoundEngine(ContextEngine):
         uid = incoming.get("message_uid") if type(incoming) is dict else None
         return uid is not None and uid == self._selected_incoming
 
-    def _decline(self, reason, scope, *, incoming=None, carrier=None, shape_check=None):
+    def _decline(self, reason, scope, *, incoming=None, shape_check=None):
         with self._lock:
             if self._current(scope):
-                if self._carrier is not None:
-                    # Sticky, whichever path declined (e.g. a concurrent refusal followed
-                    # by a host-read failure): report what actually disables selection.
-                    reason, carrier = "unsupported_carrier", self._carrier
                 # A decline after this turn already selected makes the host switch the
                 # in-flight tool loop back to the full original history.
                 mid_turn = self._mid_turn(incoming)
                 fields = {"reason": reason}
-                if carrier:
-                    fields["carrier"] = carrier
                 if reason == "unsupported_shape" and shape_check:
                     fields["shape_check"] = shape_check
                 if mid_turn:
@@ -262,23 +174,12 @@ class SessionBoundEngine(ContextEngine):
                 }
         return None
 
-    def _unsupported_carrier(self, scope, carrier):
-        with self._lock:
-            if self._current(scope):
-                if self._carrier is None:
-                    self._note(
-                        logging.WARNING,
-                        "unsupported carrier; selection disabled for this session",
-                        carrier=carrier,
-                    )
-                self._carrier = self._carrier or carrier
-
     # -- session lifecycle -------------------------------------------------------------
 
     def _detach(self):
         self._generation += 1
         self._home = self._store = None
-        self._carrier = self._selected_incoming = None
+        self._selected_incoming = None
         self._selection = {
             "status": "not_initialized",
             "provider_fit_verified": False,
@@ -374,40 +275,8 @@ class SessionBoundEngine(ContextEngine):
 
     # -- request correspondence --------------------------------------------------------
 
-    def _validated_anchor(self, scope, request, history, incoming, active):
-        _admit_messages(request, history, active, [incoming])
-        split, raw_split = _leading(request), _leading(history)
-        if not split:
-            raise ValueError("explicit host prefix required")
-        if raw_split and canonical_json(
-            [_comparison(m) for m in history[:raw_split]]
-        ) != canonical_json([_comparison(m, wire=True) for m in request[:split]]):
-            raise ValueError("host prefix mismatch")
-        history = history[raw_split:]
-        uids = _uids(history)
-        if len(active) > len(history) or _uids(active) != uids[: len(active)]:
-            raise ValueError("canonical branch mismatch")
-        policies = _reasoning_permissions(
-            history, active, request[split:], 0, scope.policy, retirement_policy=POLICY_ID
-        )
-        payloads = _exact_payloads(
-            history,
-            active,
-            policies,
-            assembled=request[split:],
-            delivery_ids=True,
-            carriers=True,
-            memory_context=True,
-        )
-        _exact_occurrences(history, active, policies, carriers=True, memory_context=True)
-        # An exchange without a final answer (a turn interrupted by a crash, Ctrl-C or
-        # a restart) is ordinary history: the view retires whole exchanges at user
-        # turns, so its tool calls and results stay together either way (#78).
-        if payloads[0]["role"] != "user":
-            raise ValueError("history must start with a user exchange")
-        if payloads[-1]["role"] not in {"user", "tool"}:
-            raise ValueError("not an incoming request")
-        return incoming_anchor(history, incoming), uids
+    def _validated_anchor(self, request, history, active):
+        correspond(request, history, active)
 
     @staticmethod
     def _measure(messages):
