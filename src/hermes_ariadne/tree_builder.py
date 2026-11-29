@@ -81,7 +81,7 @@ from pathlib import Path
 from . import profile_tree as pt
 from .store import EventStore
 from .tree import Part, View, advance_view, flat, render_lines, utf8_size
-from .tree_store import BLOCKING_STATES, MAX_OWNER_CHARS, MAX_PAGE, TreeStore
+from .tree_store import BLOCKING_STATES, MAX_OWNER_CHARS, MAX_PAGE, ReservationLost, TreeStore
 
 TASK = "ariadne_summary"
 PURPOSE = "ariadne-tree-summary"
@@ -679,12 +679,14 @@ class TreeBuilder:
     def _settle(self, write) -> bool:
         """Run a store write that ends a reservation; on a store error keep it to run again.
 
-        A ``ValueError`` means the reservation is no longer ours (the fence): nothing to do.
+        Only ``ReservationLost`` means the reservation is no longer ours (the fence):
+        nothing to do. Any other error, including ``StorageRefused`` (a ``ValueError``),
+        keeps the write to run again (#81).
         """
         try:
             write()
             return True
-        except ValueError:
+        except ReservationLost:
             return True
         except Exception as error:  # noqa: BLE001 - retried by _settle_pending
             self._last_error = type(error).__name__
@@ -699,7 +701,7 @@ class TreeBuilder:
         for index, write in enumerate(pending):
             try:
                 write()
-            except ValueError:
+            except ReservationLost:
                 continue
             except Exception as error:  # noqa: BLE001 - kept, looked at again later
                 self._last_error = type(error).__name__

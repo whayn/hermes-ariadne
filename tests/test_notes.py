@@ -145,6 +145,32 @@ def test_refuses_hardlinked_store(home, tmp_path):
         NoteStore(home).list()
 
 
+def test_a_companion_being_deleted_is_absent_not_refused(home, monkeypatch):
+    # #81: SQLite deletes its -journal at every commit; an lstat racing that unlink
+    # can see the inode with no link left. Nothing is there to admit: not a hardlink.
+    from pathlib import Path
+
+    from hermes_ariadne import private_paths
+
+    NoteStore(home).add("x")
+    journal = home / "ariadne" / "notes.sqlite3-journal"
+    journal.write_bytes(b"j")
+    os.chmod(journal, 0o600)
+    real = Path.lstat
+
+    def unlinking(self):
+        info = real(self)
+        if self == journal:
+            fields = list(info)
+            fields[stat.ST_NLINK] = 0
+            return os.stat_result(fields)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", unlinking)
+    private_paths.tighten_private(journal, regular=True)  # accepted
+    assert NoteStore(home).list()["total"] == 1
+
+
 def test_refuses_foreign_database(home):
     import sqlite3
 

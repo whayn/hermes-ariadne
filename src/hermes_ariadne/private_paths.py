@@ -23,6 +23,8 @@ def tighten_private(path, *, regular):
         info = path.lstat()
     except FileNotFoundError:
         return
+    if info.st_nlink == 0:
+        return  # being unlinked (SQLite deletes its -journal at each commit): absent
     if stat.S_ISLNK(info.st_mode):
         raise StorageRefused("ariadne paths must not be symlinks")
     if regular and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
