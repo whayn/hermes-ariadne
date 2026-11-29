@@ -50,9 +50,9 @@ Tools:
   latest selection attempt in this chat. `selection.status` is `selected`,
   `declined`, or `not_evaluated`. A decline includes a reason and, for request
   shape errors, a `shape_check` label without message text (for `message_identity`,
-  also an `identity` count of messages without a unique `message_uid`, their roles,
-  whether they all come after the stored rows, and the same counts for the
-  stored rows). This is the engine's
+  a message that is not its stored row or a repeated uid, also an `identity`
+  count of messages without a `message_uid`, their roles, whether they all come
+  after the stored rows, and the same counts for the stored rows). This is the engine's
   decision for its latest request, not a provider receipt or a diagnosis of an
   earlier reply. `retry` asks failed summaries now instead of waiting.
 - `ariadne_notes` and `ariadne_import` (below).
@@ -264,21 +264,24 @@ non-regular files and paths owned by another user, reported to the agent as
 `storage_refused`. This protects against other local users, not against
 processes running as the Hermes user.
 
-## Memory-context recall and the tree
+## How a request is matched to the conversation
 
-When the memory provider recalls something, Hermes sends the user's message
-plus a `<memory-context>` block and stores that sent text as the row's
-`api_content`. The tree engine's request correspondence check
-(`host_request.py`): it compares that exact sent text across the stored,
-restored and assembled views, but only when it is the typed text followed by
-exactly one block in Hermes's own format (`agent/memory_context.py`); any other
-difference declines selection. Summaries are written from the typed text only,
-so recalled notes do not leak into them. Once built summaries cover older
-messages, their old recall blocks are no longer sent.
+Before building a view, the engine checks only that the host's request lines up
+with the conversation and its stored rows (`host_request.correspond`): after the
+host's leading system/developer messages, the same roles and tool-call ids
+position by position, and each message is its stored row: the same
+`message_uid`, or, when either copy has none (for example history sent by an API
+client), the same text. Messages the host has not saved yet (an in-flight tool
+loop) are never replaced, so they need no identity.
 
-Newer Hermes builds also put a request-only `_replayed_reasoning_tokens` count
-on assembled assistant rows (popped before the provider call); the engine admits
-it as bookkeeping and does not compare it.
+Everything else in a message is copied as it is: provider reasoning fields,
+new host keys, and the recalled `<memory-context>` block Hermes adds to the
+user's message. Messages the view replaces leave the request with all of their
+fields; the originals stay in Hermes's history and Ariadne's archive. Each
+request is judged on its own: nothing turns the view off for a whole session.
+Summaries are written from the typed text only, so recalled notes do not leak
+into them. A message carrying an unsupported machine data-use restriction is
+still refused (`unsupported_data_use`), never stripped.
 
 ## Ship gate
 
@@ -326,12 +329,11 @@ templates.
   Gemini native or on strict local chat templates that need user-first turns.
 - Any chat in the profile sees all other primary chats' summaries and exact
   messages; there is no per-source separation.
-- Some requests decline selection and fall back to the full history (#47),
-  which can hit provider limits in long chats.
+- A request whose view does not fit the budget even as a compact index declines
+  and falls back to the full history, which can hit provider limits in long
+  chats (#70, phase 4).
 - Archives, notes and the tree are not encrypted, and Hermes rewind/delete does
   not erase Ariadne's copies; there is no erasure command.
-- The correspondence check pins Hermes's current `<memory-context>` wording; if
-  Hermes changes it, selection declines (fail-closed) until updated.
 - Recall is literal word overlap, not semantic search.
 
 ## Rollback

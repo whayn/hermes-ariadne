@@ -16,7 +16,6 @@ from test_tree_builder import FakeLlm  # noqa: E402
 
 from hermes_ariadne import profile_tree as pt  # noqa: E402
 from hermes_ariadne import tree_engine  # noqa: E402
-from hermes_ariadne.host_request import ReasoningReplayPolicy  # noqa: E402
 from hermes_ariadne.store import EventStore, canonical_json  # noqa: E402
 from hermes_ariadne.tree import Part, View  # noqa: E402
 from hermes_ariadne.tree_builder import TreeBuilder, TreeSettings  # noqa: E402
@@ -24,7 +23,6 @@ from hermes_ariadne.tree_engine import TreeAriadneEngine  # noqa: E402
 from hermes_ariadne.tree_store import TreeStore  # noqa: E402
 
 BUDGET = 100000
-POLICY = ReasoningReplayPolicy("codex_backend", "gpt-test")
 
 
 @pytest.fixture(autouse=True)
@@ -69,9 +67,6 @@ def rows_for(session, tag, *, complete=True, **extra):
 
 class World:
     def __init__(self, home, monkeypatch, settings=None, llm=None):
-        monkeypatch.setattr(
-            TreeAriadneEngine, "_bound_reasoning_policy", staticmethod(lambda *a: POLICY)
-        )
         self.home, self.db = home, DB()
         self.llm = llm or FakeLlm()
         self.settings = settings or TreeSettings()
@@ -119,7 +114,10 @@ class World:
 
     def select(self, engine, session, tag, budget=BUDGET, *, request=None, history=None):
         history = history or restored(self.history_rows(session))
-        incoming = next(m for m in history if m["message_uid"] == tag + "u")
+        incoming = next(
+            (m for m in history if m.get("message_uid") == tag + "u"),
+            [m for m in history if m.get("role") == "user"][-1],  # uid-less histories
+        )
         request = request or assembled(history)
         before = copy.deepcopy(request)
         frozen = copy.deepcopy(history)
@@ -291,31 +289,220 @@ def test_an_interrupted_exchange_in_the_verbatim_tail_stays_exact(home, monkeypa
     assert result[3:-1] == request[2 + count : -1]
 
 
-def test_missing_identity_decline_reports_which_messages_lack_one(home, monkeypatch):
-    """#47: name the roles and places of uid-less messages, never their content."""
-    world = World(home, monkeypatch)
+def test_uid_less_messages_after_the_stored_rows_still_get_the_view(home, monkeypatch):
+    """#47: an in-flight tool loop the host has not saved yet has no message_uid. It is
+    never retired (no stored row, no node), so it needs no identity."""
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
     a = world.engine("chat-a")
-    world.turn(a, "chat-a", "A")
+    for tag in "ABC":
+        world.turn(a, "chat-a", tag)
     world.build(a)
     world.ask("chat-a", "D")
     unflushed = rows_for("chat-a", "D", complete=False)[1:]  # call and result, not persisted
     history = restored(world.history_rows("chat-a") + unflushed)
     for message in history[-2:]:
         message.pop("message_uid")
-        message["content"] = "SECRET-47"
+    result, request = world.select(a, "chat-a", "D", history=history)
+    assert result is not None, a.get_status()["selection"]
+    count = assert_shape(result, request)
+    assert count == 8 and [m["role"] for m in result[-3:]] == ["user", "assistant", "tool"]
+
+
+def test_a_stored_message_whose_copy_lost_its_uid_still_gets_the_view(home, monkeypatch):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "ABC":
+        world.turn(a, "chat-a", tag)
+    world.build(a)
+    world.ask("chat-a", "D")
+    history = restored(world.history_rows("chat-a"))
+    history[1].pop("message_uid")  # stored with a uid; the in-memory copy has none
+    result, request = world.select(a, "chat-a", "D", history=history)
+    assert result is not None, a.get_status()["selection"]
+    assert_shape(result, request)
+
+
+def test_a_stored_row_with_another_uid_still_declines(home, monkeypatch):
+    world = World(home, monkeypatch)
+    a = world.engine("chat-a")
+    world.turn(a, "chat-a", "A")
+    world.build(a)
+    world.ask("chat-a", "D")
+    history = restored(world.history_rows("chat-a"))
+    history[0]["message_uid"] = "someone-else"
     result, _ = world.select(a, "chat-a", "D", history=history)
     assert result is None
     selection = call(a, "ariadne_memory_status")["selection"]
-    assert selection["reason"] == "unsupported_shape"
-    assert selection["shape_check"] == "message_identity"
-    assert selection["identity"] == {
-        "missing": 2,
-        "duplicate": 0,
-        "missing_roles": ["assistant", "tool"],
-        "missing_after_canonical": True,
-        "canonical": {"missing": 0, "duplicate": 0},
-    }
-    assert "SECRET-47" not in json.dumps(a.get_status())
+    assert (selection["reason"], selection["shape_check"]) == (
+        "unsupported_shape",
+        "message_identity",
+    )
+
+
+def _tolerant_world(home, monkeypatch, **row_extra):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "ABCD":
+        world.turn(a, "chat-a", tag, **row_extra)
+    world.build(a)
+    world.ask("chat-a", "E")
+    return world, a
+
+
+def test_unknown_fields_ride_along_untouched_and_never_disable_the_session(home, monkeypatch):
+    # #83: a new metadata key and an unaudited provider carrier (Bedrock-style), on a
+    # retired message and on kept ones. Retired messages leave with their fields; kept
+    # ones are copied exactly. Each request is judged on its own: nothing is sticky.
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    request = assembled(history)
+    for index in (1, len(history) - 4, len(history) - 2):  # A's call; D's call; D's answer
+        for message in (history[index], request[2 + index]):
+            message["bedrock_content_blocks"] = [{"opaque": index}]
+            message["brand_new_host_key"] = {"x": index}
+    for _ in range(2):
+        result, request = world.select(a, "chat-a", "E", request=request, history=history)
+        assert result is not None, a.get_status()["selection"]
+        count = assert_shape(result, request)
+        assert count == 12  # A, B and C retired; D and E kept
+        assert result[-4]["bedrock_content_blocks"] == [{"opaque": len(history) - 4}]
+        assert result[-2]["brand_new_host_key"] == {"x": len(history) - 2}
+        assert all("bedrock_content_blocks" not in m for m in result[:3])
+
+
+def test_a_reworded_recall_block_is_copied_not_refused(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    request = assembled(history)
+    request[-1]["content"] += "\n\n<memory-context>\nA wording Hermes may use one day\n"
+    result, request = world.select(a, "chat-a", "E", request=request, history=history)
+    assert result is not None, a.get_status()["selection"]
+    assert_shape(result, request)
+
+
+def test_a_history_shifted_by_an_unstored_exchange_declines_without_uids(home, monkeypatch):
+    # Review of #83: the API server sends the client's history, without uids. An
+    # exchange this session never stored shifts every later message by one exchange;
+    # roles alone still line up, so the wrong messages would be retired.
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    foreign = [
+        {"role": "user", "content": "from another backend"},
+        {"role": "assistant", "content": "an answer stored nowhere here"},
+    ]
+    plain = [m for m in history if m["role"] != "tool" and not m.get("tool_calls")]
+    shifted = foreign + [{k: v for k, v in m.items() if k != "message_uid"} for m in plain]
+    active = [
+        r for r in world.history_rows("chat-a") if r["role"] != "tool" and not r["tool_calls"]
+    ]
+    world.db.rows = [r for r in world.db.rows if r in active]
+    result, _ = world.select(a, "chat-a", "E", history=shifted[: len(shifted) - 0])
+    assert result is None
+    assert a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
+def test_uid_less_copies_are_matched_by_their_text(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    for message in history:
+        message.pop("message_uid")
+    result, request = world.select(a, "chat-a", "E", history=history)
+    assert result is not None, a.get_status()["selection"]  # same text: same messages
+    assert_shape(result, request)
+    world.ask("chat-a", "F")  # a fresh turn, so nothing is pinned
+    history = restored(world.history_rows("chat-a"))
+    for message in history:
+        message.pop("message_uid")
+    history[0]["content"] = "not what was stored"
+    result, _ = world.select(a, "chat-a", "F", history=history)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "message_identity"
+
+
+def test_uid_less_tool_results_must_match_exactly(home, monkeypatch):
+    # CodeRabbit on #84: Hermes strips only user/assistant text on load
+    # (_loaded_view_content); a tool result comes back verbatim, so whitespace counts.
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    for message in history:
+        message.pop("message_uid")
+    history[2]["content"] = "  " + history[2]["content"]  # A's tool result
+    result, _ = world.select(a, "chat-a", "E", history=history)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "message_identity"
+
+
+def test_history_and_stored_rows_must_line_up_too(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    swapped = [history[1], history[0], *history[2:]]
+    request = assembled(swapped)  # the request agrees with the (wrong) history
+    result, _ = world.select(a, "chat-a", "E", request=request, history=swapped)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "request_alignment"
+
+
+def test_duplicate_uids_decline(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    world.db.rows[2]["message_uid"] = world.db.rows[0]["message_uid"]
+    history[2]["message_uid"] = history[0]["message_uid"]
+    result, _ = world.select(a, "chat-a", "E", history=history)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "message_identity"
+
+
+def test_a_tool_result_is_never_kept_without_its_call(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    request = assembled(history)
+    # Not saved yet (after the stored rows), answering a call of retired exchange A.
+    orphan = {"role": "tool", "content": "late", "tool_call_id": "call_A"}
+    request.append(orphan)
+    history.append(dict(orphan))
+    result, _ = world.select(a, "chat-a", "E", request=request, history=history)
+    assert result is None
+    assert a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
+@pytest.mark.parametrize("where", ["request", "history", "display_metadata", "stored"])
+def test_a_data_use_restriction_is_refused_not_stripped(home, monkeypatch, where):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    request = assembled(history)
+    restriction = ["withheld_prompt"]
+    if where == "request":
+        request[3]["data_use"] = restriction
+    elif where == "history":
+        history[1]["data_use"] = restriction
+    elif where == "display_metadata":
+        history[1]["display_metadata"] = {"data_use": restriction}
+    else:
+        world.db.rows[1]["display_metadata"] = json.dumps({"data_use": restriction})
+    result, _ = world.select(a, "chat-a", "E", request=request, history=history)
+    assert result is None
+    assert a.get_status()["selection"]["reason"] == "unsupported_data_use"
+
+
+def test_history_must_start_with_a_user_and_end_with_an_incoming_message(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    answered = history + [{"role": "assistant", "content": "already answered"}]
+    result, _ = world.select(a, "chat-a", "E", request=assembled(answered), history=answered)
+    assert result is None and a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
+def test_a_misaligned_request_declines(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    shifted = assembled(history)
+    shifted[2], shifted[3] = shifted[3], shifted[2]  # roles no longer line up
+    renamed = assembled(history)
+    renamed[4]["tool_call_id"] = "call_other"  # a result for another call
+    for request in (shifted, renamed):
+        result, _ = world.select(a, "chat-a", "E", request=request, history=history)
+        assert result is None
+        assert a.get_status()["selection"]["reason"] == "unsupported_shape"
 
 
 def test_identity_shape_survives_malformed_roles_and_reports_both_views():
@@ -350,9 +537,8 @@ def test_declines_unknown_budget_over_budget_and_unsupported_shapes(home, monkey
     assert result is None and b.get_status()["selection"]["reason"] == "unsupported_shape"
     assert call(b, "ariadne_memory_status")["selection"]["shape_check"] == "host_prefix"
 
-    forged = assembled(history)
-    forged[-1]["content"] = "not what the user sent"
-    result, _ = world.select(b, "chat-b", "N", request=forged)
+    short = assembled(history)[:-1] + [{"role": "user", "content": "x"}, {"role": "user"}]
+    result, _ = world.select(b, "chat-b", "N", request=short)
     assert result is None and b.get_status()["selection"]["reason"] == "unsupported_shape"
 
 
@@ -863,9 +1049,6 @@ def test_background_builder_runs_after_a_turn_without_blocking(home, monkeypatch
         gate.wait(5)
         return "merged"
 
-    monkeypatch.setattr(
-        TreeAriadneEngine, "_bound_reasoning_policy", staticmethod(lambda *a: POLICY)
-    )
     db = DB()
     db.sessions["chat-a"] = {"source": "cli"}
     llm = FakeLlm(script)
@@ -1090,9 +1273,6 @@ def _live_engine(home, monkeypatch, llm, settings):
     """A background engine (the real worker) whose one-time backfill has finished."""
     import time
 
-    monkeypatch.setattr(
-        TreeAriadneEngine, "_bound_reasoning_policy", staticmethod(lambda *a: POLICY)
-    )
     db = DB()
     db.sessions["chat-a"] = {"source": "cli"}
     engine = TreeAriadneEngine(llm=llm, tree_settings=settings)
