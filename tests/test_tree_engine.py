@@ -248,6 +248,49 @@ def test_a_tool_round_in_the_current_exchange_keeps_its_complete_group(home, mon
     assert result[-2] == request[-2]
 
 
+def test_an_interrupted_exchange_never_makes_the_conversation_decline(home, monkeypatch):
+    # #78: a turn killed after its tool results but before the final answer (crash,
+    # Ctrl-C, restart) left no final assistant; every later request was declined.
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "AB":
+        world.turn(a, "chat-a", tag)
+    world.db.rows += rows_for("chat-a", "C", complete=False)  # interrupted: no answer
+    world.complete(a, "chat-a", "C")
+    world.turn(a, "chat-a", "D")
+    world.build(a)
+    world.ask("chat-a", "E")
+    result, request = world.select(a, "chat-a", "E")
+    assert result is not None, a.get_status()["selection"]
+    count = assert_shape(result, request)
+    history = restored(world.history_rows("chat-a"))
+    starts = [i for i, m in enumerate(history) if m["role"] == "user"]
+    assert count in starts  # retirement still cuts only at a user turn
+    assert count == starts[-2]  # A, B and the interrupted C retired whole
+    assert "question C" in result[2]["content"]
+    # nothing verbatim was rewritten and every kept tool result has its call
+    assert result[3:-1] == request[2 + count : -1]
+    kept_calls = {c["id"] for m in result if m.get("tool_calls") for c in m["tool_calls"]}
+    assert all(m["tool_call_id"] in kept_calls for m in result if m["role"] == "tool")
+
+
+def test_an_interrupted_exchange_in_the_verbatim_tail_stays_exact(home, monkeypatch):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "AB":
+        world.turn(a, "chat-a", tag)
+    world.build(a)
+    world.db.rows += rows_for("chat-a", "C", complete=False)  # the previous turn died
+    world.complete(a, "chat-a", "C")
+    world.ask("chat-a", "D")
+    result, request = world.select(a, "chat-a", "D")
+    assert result is not None, a.get_status()["selection"]
+    count = assert_shape(result, request)
+    assert count == 8  # A and B retired; the interrupted C is kept verbatim
+    assert [m["role"] for m in result[3:]] == ["user", "assistant", "tool", "user"]
+    assert result[3:-1] == request[2 + count : -1]
+
+
 def test_missing_identity_decline_reports_which_messages_lack_one(home, monkeypatch):
     """#47: name the roles and places of uid-less messages, never their content."""
     world = World(home, monkeypatch)

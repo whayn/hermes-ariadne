@@ -42,7 +42,6 @@ from .host_request import (
     _reasoning_permissions,
     _require_reasoning_policy,
     _uids,
-    completed_exchange_starts,
     incoming_anchor,
 )
 from .private_paths import archive_path
@@ -401,7 +400,11 @@ class SessionBoundEngine(ContextEngine):
             memory_context=True,
         )
         _exact_occurrences(history, active, policies, carriers=True, memory_context=True)
-        completed_exchange_starts(payloads, allow_current=True)
+        # An exchange without a final answer (a turn interrupted by a crash, Ctrl-C or
+        # a restart) is ordinary history: the view retires whole exchanges at user
+        # turns, so its tool calls and results stay together either way (#78).
+        if payloads[0]["role"] != "user":
+            raise ValueError("history must start with a user exchange")
         if payloads[-1]["role"] not in {"user", "tool"}:
             raise ValueError("not an incoming request")
         return incoming_anchor(history, incoming), uids

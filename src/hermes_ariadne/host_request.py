@@ -7,7 +7,7 @@ reasoning carriers) before the engine replaces any of them.
 
 Verbatim copies, unchanged, of the helpers the tree engine used from the development
 engines: ``prepared`` (identity, comparison, carrier admission), ``rolling``
-(``POLICY_ID``, ``completed_exchange_starts``, ``sha256``), ``rolling_selection``
+(``POLICY_ID``, ``sha256``), ``rolling_selection``
 (``_admit_messages``, ``incoming_anchor``) and ``simulation`` (``_tool_sequence``,
 ``ascii_json_units``). The originals are deleted with those engines (#70, phase 2).
 """
@@ -66,23 +66,6 @@ POLICY_ID = "aged-codex-retirement-v1"
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def completed_exchange_starts(payloads, *, allow_current=False):
-    """Require a final assistant before EVERY next user boundary.
-
-    Tool-result completeness alone is not completed-response coverage. Inputs
-    must already have passed the shared payload and tool occurrence validators.
-    """
-    starts = [i for i, message in enumerate(payloads) if message["role"] == "user"]
-    if not starts or starts[0] != 0:
-        raise ValueError("history must start with a user exchange")
-    ends = starts[1:] + ([] if allow_current else [len(payloads)])
-    for end in ends:
-        final = payloads[end - 1]
-        if final["role"] != "assistant" or final.get("tool_calls"):
-            raise ValueError("completed exchange requires a final assistant")
-    return tuple(starts)
 
 
 _MAX_CANONICAL_CODEX_JSON_BYTES = 1_048_576
