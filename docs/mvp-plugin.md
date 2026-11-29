@@ -30,11 +30,23 @@ Every request the engine sends is:
 This chat's older messages are dropped from the request only once built
 summaries cover them. A stretch not yet summarized collapses into one range line
 (`first..last|(N messages not summarized yet ...)`), so the view stays small
-right after a big import. If the normal view exceeds a known request token
-budget, Ariadne also tries a smaller navigation-only index (`compact_view` in
-memory status). It shows zoomable ranges instead of summary text and keeps
-all messages in the current request verbatim. If neither request is valid or
-fits, Ariadne declines selection and Hermes sends the original request.
+right after a big import.
+
+When the request does not fit the budget, Ariadne sends a smaller view instead of
+the full history, trying in turn:
+
+1. less of this chat verbatim (`tail_bytes` down to a quarter, then 0; the
+   previous and the current exchange always stay verbatim);
+2. older lines merged further into their built summaries (fewer, coarser lines,
+   down to every line merged as far as built summaries allow);
+3. a navigation-only index (`compact_view`): zoomable ranges instead of
+   summary text, with all of this chat's messages verbatim.
+
+The first that fits is sent; memory status shows which (`step_down`,
+`compact_view`). Only when the previous and current exchange do not fit beside
+even the smallest view does Ariadne decline (`over_budget`), and Hermes sends
+the original request. A smaller view is not cache-stable with the previous
+request.
 
 Tools:
 
@@ -329,9 +341,9 @@ templates.
   Gemini native or on strict local chat templates that need user-first turns.
 - Any chat in the profile sees all other primary chats' summaries and exact
   messages; there is no per-source separation.
-- A request whose view does not fit the budget even as a compact index declines
-  and falls back to the full history, which can hit provider limits in long
-  chats (#70, phase 4).
+- When the previous and current exchange alone (for example a very large tool
+  result) do not fit beside the smallest view, selection declines and the full
+  history is sent; Ariadne never cuts into the live exchange.
 - Archives, notes and the tree are not encrypted, and Hermes rewind/delete does
   not erase Ariadne's copies; there is no erasure command.
 - Recall is literal word overlap, not semantic search.

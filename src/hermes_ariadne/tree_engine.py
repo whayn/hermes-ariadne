@@ -57,6 +57,12 @@ lines and the legend are outside it); the candidate at most
 host's rough token measure of the candidate messages must fit ``budget_tokens -
 RESERVE_TOKENS``. These are message-only rough measures, not a provider-fit proof.
 
+When the request is too big for any of these (``TOO_BIG``), smaller views are tried in
+turn rather than declining (``_step_down``, #70 phase 4): less verbatim, older lines
+merged further into built summaries, then the compact index. ``over_budget`` and the
+byte reasons are then left only when the previous and current exchange, which always
+stay verbatim, do not fit beside even the smallest view.
+
 Unbuilt history is bounded: every maximal run of consecutive unbuilt parts renders as ONE
 range line (``profile_tree.view_lines``), so right after a large import or the first
 backfill the view is O(runs) lines and selection works while the builder catches up. A
@@ -125,7 +131,7 @@ from .private_paths import archive_path, mkdir_private
 from .retrieval import _error, _UnsupportedDataUse
 from .session_binding import SessionBoundEngine, _flushing
 from .store import EventStore, canonical_json, carrier_free, search_text
-from .tree import Part, View, flat, utf8_size
+from .tree import Part, View, flat, merge_parts, utf8_size
 from .tree_builder import TreeBuilder, TreeSettings
 from .tree_store import TreeStore, log_entry_for
 
@@ -134,6 +140,9 @@ logger = logging.getLogger(__name__)
 ENGINE_NAME = "ariadne"
 NON_PRIMARY = frozenset({"subagent", "cron"})
 RESERVE_TOKENS = 4096
+VIEW_STEPS = 3  # step-downs that halve the view's summary bytes again (see _step_down)
+MERGE_ALL = 62  # a shrink that leaves nothing mergeable unmerged
+TOO_BIG = frozenset({"over_budget", "view_bytes_exceeded", "request_bytes_exceeded"})
 VIEW_OVERHEAD = 4096  # VIEW_DOC, wrappers; the legend shares the 2 * high allowance
 CANDIDATE_TAIL_FACTOR = 16
 ZOOM_CHARS = 8000
@@ -496,6 +505,16 @@ def current_view(store, count, high):
     return View(parts, size, base.batch, high), nodes
 
 
+def merged_view(store, view, target):
+    """``view`` with its oldest lines merged into their BUILT parents until it fits
+    ``target`` (UniiChat's merge order), and the built nodes of its parts. In memory
+    only: the builder owns the persisted view. A part whose parent is not built stays.
+    The view keeps its own ``high``: ``target`` is only how far to merge."""
+    nodes = store.nodes()
+    parts, size = merge_parts(view.parts, view.size, target, nodes)
+    return View(parts, size, view.batch, view.high), store.nodes_for(parts)
+
+
 def _identity_shape(history, active):
     """Counts and roles of the conversation messages without a unique ``message_uid``.
 
@@ -767,9 +786,10 @@ class TreeAriadneEngine(SessionBoundEngine):
                     scope, shared, request_messages, conversation_messages, active, None,
                     budget_tokens,
                 )  # fmt: skip
-            if outcome[0] == "over_budget":
-                # A coarse index never retires messages: its ranges are navigation,
-                # not summaries. Try it only after the normal, fully checked view.
+            for step in self._step_down():
+                if not (isinstance(outcome[0], str) and outcome[0] in TOO_BIG):
+                    break
+                # Too big: a smaller view rather than the full history (#70, phase 4).
                 outcome = self._attempt(
                     scope,
                     shared,
@@ -778,7 +798,7 @@ class TreeAriadneEngine(SessionBoundEngine):
                     active,
                     None,
                     budget_tokens,
-                    compact=True,
+                    **step,
                 )
         except _UnsupportedDataUse:
             return self._decline("unsupported_data_use", scope, incoming=incoming_message)
@@ -831,11 +851,26 @@ class TreeAriadneEngine(SessionBoundEngine):
             same = uid is not None and uid == self._selected_incoming
         return last.boundary if last is not None and same else None
 
-    def _attempt(
-        self, scope, shared, request, history, active, pin, budget_tokens, *, compact=False
-    ):
+    def _step_down(self):
+        """The smaller views tried, in order, while the request is too big (#70, phase 4).
+
+        First less verbatim (``tail_bytes`` to a quarter, then 0: the previous and the
+        current exchange always stay verbatim), then older lines merged further into
+        their built parents (``shrink`` k: the view's summary bytes down to 1/2**k of
+        what they are, k = 1..``VIEW_STEPS``, then ``MERGE_ALL``: every line merged as
+        far as built summaries allow), then the compact index, which retires nothing.
+        """
+        s = self._tree_settings
+        tails = [t for t in dict.fromkeys((s.tail_bytes // 4, 0)) if t < s.tail_bytes]
+        for tail in tails:
+            yield {"tail_bytes": tail}
+        for shrink in (*range(1, VIEW_STEPS + 1), MERGE_ALL):
+            yield {"tail_bytes": 0, "shrink": shrink}
+        yield {"compact": True}
+
+    def _attempt(self, scope, shared, request, history, active, pin, budget_tokens, **step):
         """``(candidate, selection, diagnostics)`` or ``(reason, diagnostics)``, measured."""
-        outcome = self._plan(scope, shared, request, history, active, pin, compact=compact)
+        outcome = self._plan(scope, shared, request, history, active, pin, **step)
         if isinstance(outcome[0], str):
             return outcome
         candidate, selection, diagnostics = outcome
@@ -853,9 +888,18 @@ class TreeAriadneEngine(SessionBoundEngine):
             return "over_budget", diagnostics
         return candidate, selection, diagnostics
 
-    def _plan(self, scope, shared, request, history, active, pin=None, *, compact=False):
-        """``(candidate, selection, diagnostics)`` or ``(reason, diagnostics)``."""
+    def _plan(
+        self, scope, shared, request, history, active, pin=None, *, compact=False,
+        tail_bytes=None, shrink=0,
+    ):  # fmt: skip
+        """``(candidate, selection, diagnostics)`` or ``(reason, diagnostics)``.
+
+        ``tail_bytes``/``shrink`` (a step-down, see ``_step_down``) apply to this request
+        only; nothing is persisted.
+        """
         s = self._tree_settings
+        stepped = tail_bytes is not None or shrink > 0
+        tail_bytes = s.tail_bytes if tail_bytes is None else tail_bytes
         max_view, max_candidate = self._bounds()
         diagnostics = {
             "provider_fit_verified": False,
@@ -880,10 +924,18 @@ class TreeAriadneEngine(SessionBoundEngine):
         starts = tuple(i for i, message in enumerate(tail) if message.get("role") == "user")
         sizes = tuple(ascii_json_units([message]) for message in tail)
         view, nodes = current_view(store, count, s.high)
+        if shrink:
+            # merge_parts stops once 2 * size <= high: aim at size / 2**shrink.
+            target = max(1, (2 * view.size) >> shrink)
+            view, nodes = merged_view(store, view, target)
+        if stepped:
+            diagnostics["step_down"] = {"tail_bytes": tail_bytes, "shrink": shrink}
         if compact:
             nodes = {}  # no summary is rendered, so no verbatim message may retire
         with self._lock:
-            previous = self._last if not compact and self._current(scope) else None
+            # A smaller view replaces lines: its prefix is not the earlier request's.
+            comparable = not compact and not stepped and self._current(scope)
+            previous = self._last if comparable else None
         selection = pt.select_view(
             view=view,
             nodes=nodes,
@@ -891,7 +943,7 @@ class TreeAriadneEngine(SessionBoundEngine):
             own_positions=own,
             exchange_starts=starts,
             sizes=sizes,
-            tail_bytes=s.tail_bytes,
+            tail_bytes=tail_bytes,
             request=tail,
             pin_boundary=pin,
         )

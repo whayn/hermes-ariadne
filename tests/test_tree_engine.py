@@ -542,6 +542,95 @@ def test_declines_unknown_budget_over_budget_and_unsupported_shapes(home, monkey
     assert result is None and b.get_status()["selection"]["reason"] == "unsupported_shape"
 
 
+# -- budget step-down (#70 phase 4) ---------------------------------------------------
+
+
+def _sized(world, engine, session, tag, budget=BUDGET):
+    result, request = world.select(engine, session, tag, budget)
+    if result is not None:
+        result[-1] = request[-1]  # select() overwrote the copy's last message
+    return result, request
+
+
+def _view_lines(result):
+    return pt.history_lines(result[2]["content"])
+
+
+def test_over_budget_first_keeps_less_verbatim(home, monkeypatch):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=1_000_000))
+    other = world.engine("other")
+    world.turn(other, "other", "O")  # something for the view to show
+    a = world.engine("chat-a")
+    for tag in "ABCDEFGH":
+        world.turn(a, "chat-a", tag)
+    world.build(a)
+    world.ask("chat-a", "I")
+    monkeypatch.setattr(a, "_measure", lambda messages: len(json.dumps(messages)))
+    normal, request = _sized(world, a, "chat-a", "I")
+    assert retired(normal, request) == 0  # the whole chat fits the verbatim tail
+    budget = tree_engine.RESERVE_TOKENS + len(json.dumps(normal)) - 1
+    smaller, _ = _sized(world, a, "chat-a", "I", budget)
+    assert smaller is not None, a.get_status()["selection"]
+    assert len(json.dumps(smaller)) <= budget - tree_engine.RESERVE_TOKENS
+    assert retired(smaller, request) > 0 and assert_shape(smaller, request)
+    selection = a.get_status()["selection"]
+    assert selection["step_down"]["tail_bytes"] < 1_000_000
+    assert "compact_view" not in selection
+
+
+def test_then_merges_older_lines_further(home, monkeypatch):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("archive")
+    for index in range(40):
+        world.turn(a, "archive", f"T{index}")
+    world.build(a)
+    b = world.engine("current")
+    world.ask("current", "N")
+    monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
+    normal, request = _sized(world, b, "current", "N")
+    budget = tree_engine.RESERVE_TOKENS + len(json.dumps(normal)) - 1
+    merged, _ = _sized(world, b, "current", "N", budget)
+    assert merged is not None, b.get_status()["selection"]
+    assert len(json.dumps(merged)) <= budget - tree_engine.RESERVE_TOKENS
+    assert "summary not shown" not in merged[2]["content"]  # summaries, not the index
+    assert len(_view_lines(merged)) < len(_view_lines(normal))
+    selection = b.get_status()["selection"]
+    assert selection["step_down"]["shrink"] >= 1
+    assert "compact_view" not in selection
+    assert merged[3:] == request[2:]
+
+
+def test_a_long_chat_over_budget_always_gets_a_view(home, monkeypatch):
+    # Acceptance (#70): only when even the two exchanges that stay verbatim (the
+    # previous and the current one) and a minimal view (its fixed explanation text and
+    # a few merged lines) do not fit may it decline.
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=4096))
+    a = world.engine("archive")
+    for index in range(24):
+        world.turn(a, "archive", f"T{index}")
+    b = world.engine("chat")
+    for index in range(16):
+        world.turn(b, "chat", f"C{index}")
+    world.build(b)
+    world.ask("chat", "Q")
+    monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
+    normal, request = _sized(world, b, "chat", "Q")
+    starts = [i for i, m in enumerate(request[2:]) if m["role"] == "user"]
+    must_keep = len(json.dumps(request[:2] + request[2 + starts[-2] :]))
+    full = len(json.dumps(normal))
+    declined_above_floor = []
+    for size in range(full, must_keep - 1, -max(1, (full - must_keep) // 25)):
+        result, _ = _sized(world, b, "chat", "Q", tree_engine.RESERVE_TOKENS + size)
+        if result is None:
+            reason = b.get_status()["selection"]["reason"]
+            if size > must_keep + len(pt.VIEW_DOC) + 1000:  # room for a minimal view
+                declined_above_floor.append((size, reason))
+        else:
+            assert len(json.dumps(result)) <= size
+            assert_shape(result, request)
+    assert declined_above_floor == []
+
+
 def test_small_budget_keeps_zoomable_history_and_exact_verbatim_tail(home, monkeypatch):
     world = World(home, monkeypatch)
     a = world.engine("chat-a")
@@ -551,6 +640,7 @@ def test_small_budget_keeps_zoomable_history_and_exact_verbatim_tail(home, monke
     b = world.engine("chat-b")
     world.ask("chat-b", "N")
     monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
+    monkeypatch.setattr(b, "_step_down", lambda: iter([{"compact": True}]))  # the index
     normal, request = world.select(b, "chat-b", "N")
     normal[-1] = request[-1]
     normal_size = len(json.dumps(normal))
@@ -598,6 +688,7 @@ def test_compact_index_never_retires_own_messages(home, monkeypatch):
     world.build(b)
     world.ask("current", "Q")
     monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
+    monkeypatch.setattr(b, "_step_down", lambda: iter([{"compact": True}]))  # the index
     normal, request = world.select(b, "current", "Q")
     assert retired(normal, request) > 0
     normal[-1] = request[-1]
@@ -618,9 +709,17 @@ def test_view_byte_bound_is_explicit(home, monkeypatch):
     b = world.engine("chat-b")
     world.ask("chat-b", "N")
     result, _ = world.select(b, "chat-b", "N")
+    selection = b.get_status()["selection"]
+    assert result is not None and selection["compact_view"] is True  # stepped down
+    assert selection["max_view_bytes"] == 2 * 200 + tree_engine.VIEW_OVERHEAD
+    assert len(result[2]["content"].encode()) <= selection["max_view_bytes"]
+
+    tiny = World(home, monkeypatch, TreeSettings(high=10))  # even the index is over 20
+    c = tiny.engine("chat-c")
+    tiny.ask("chat-c", "M")
+    result, _ = tiny.select(c, "chat-c", "M")
     assert result is None
-    assert b.get_status()["selection"]["reason"] == "view_bytes_exceeded"
-    assert b.get_status()["selection"]["max_view_bytes"] == 2 * 200 + tree_engine.VIEW_OVERHEAD
+    assert c.get_status()["selection"]["reason"] == "view_bytes_exceeded"
 
 
 def test_recalled_memory_block_is_still_admitted(home, monkeypatch):
