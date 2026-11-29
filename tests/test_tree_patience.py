@@ -14,7 +14,8 @@ import pytest
 from test_tree_builder import CAPS, FakeLlm, Log, builder, dead_owner, drain, long, wait_for
 
 from hermes_ariadne import profile_tree as pt
-from hermes_ariadne import tree_builder
+from hermes_ariadne import tree_builder, tree_store
+from hermes_ariadne.private_paths import StorageRefused
 from hermes_ariadne.tree import Part
 from hermes_ariadne.tree_builder import TreeBuilder, TreeSettings
 from hermes_ariadne.tree_store import TreeStore
@@ -257,6 +258,41 @@ def test_a_summary_whose_save_failed_is_saved_later(home, log):
     finally:
         b.stop()
     assert failed and len(llm.calls) == 1  # saved again, not asked again
+
+
+def test_a_store_refusal_while_saving_is_not_mistaken_for_a_lost_reservation(home, log):
+    # #81: StorageRefused is a ValueError; it was swallowed as the reservation fence,
+    # so the node was reported built, never stored, and stayed reserved.
+    log.add(long())
+    llm = FakeLlm()
+    b = builder(home, llm, retry_base=1)
+    finish, refused = b._store.finish, []
+
+    def transient(*args, **kwargs):
+        if not refused:
+            refused.append(1)
+            raise StorageRefused("ariadne store must be a regular single-link file")
+        return finish(*args, **kwargs)
+
+    b._store.finish = transient
+    assert b.step()["built"] == 0  # not reported built
+    assert log.store.jobs()[Part(0, 0)].state == "reserved"
+    b._error_until = 0.0
+    b.step()
+    assert Part(0, 0) in log.store.nodes() and len(llm.calls) == 1  # saved, not re-asked
+
+
+def test_a_lost_reservation_is_still_dropped_quietly(home, log):
+    log.add(long())
+    llm = FakeLlm()
+    b = builder(home, llm)
+
+    def lost(*args, **kwargs):  # another process took over this reservation
+        raise tree_store.ReservationLost("job is reserved by another attempt")
+
+    b._store.finish = lost
+    b.step()
+    assert b._unsettled == [] and b._last_error is None
 
 
 def test_a_failure_whose_record_failed_is_recorded_later(home, log):

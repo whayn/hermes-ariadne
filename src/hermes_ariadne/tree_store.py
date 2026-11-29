@@ -330,15 +330,19 @@ def _insert_node(conn, part, text):
     )
 
 
+class ReservationLost(ValueError):
+    """``finish``/``mark`` for a reservation the caller no longer holds (the fence)."""
+
+
 def _require_reserved(conn, part, owner, attempt):
     """The job must still be in the exact reservation (owner, attempt) the caller holds."""
     row = conn.execute(
         "SELECT state,owner,attempts FROM jobs WHERE level=? AND idx=?", (part.level, part.index)
     ).fetchone()
     if row is None or row[0] != "reserved":
-        raise ValueError("job is not reserved")
+        raise ReservationLost("job is not reserved")
     if type(attempt) is not int or row[1] != owner or row[2] != attempt:
-        raise ValueError("job is reserved by another attempt")
+        raise ReservationLost("job is reserved by another attempt")
 
 
 class TreeStore:
