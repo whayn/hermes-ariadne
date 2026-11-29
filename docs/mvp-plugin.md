@@ -50,9 +50,9 @@ Tools:
   latest selection attempt in this chat. `selection.status` is `selected`,
   `declined`, or `not_evaluated`. A decline includes a reason and, for request
   shape errors, a `shape_check` label without message text (for `message_identity`,
-  also an `identity` count of messages without a unique `message_uid`, their roles,
-  whether they all come after the stored rows, and the same counts for the
-  stored rows). This is the engine's
+  a message that is not its stored row or a repeated uid, also an `identity`
+  count of messages without a `message_uid`, their roles, whether they all come
+  after the stored rows, and the same counts for the stored rows). This is the engine's
   decision for its latest request, not a provider receipt or a diagnosis of an
   earlier reply. `retry` asks failed summaries now instead of waiting.
 - `ariadne_notes` and `ariadne_import` (below).
@@ -269,9 +269,10 @@ processes running as the Hermes user.
 Before building a view, the engine checks only that the host's request lines up
 with the conversation and its stored rows (`host_request.correspond`): after the
 host's leading system/developer messages, the same roles and tool-call ids
-position by position, and the same `message_uid` wherever a stored row has one.
-Messages the host has not saved yet (an in-flight tool loop) may lack a uid;
-they are never replaced, so they need none.
+position by position, and each message is its stored row: the same
+`message_uid`, or, when either copy has none (for example history sent by an API
+client), the same text. Messages the host has not saved yet (an in-flight tool
+loop) are never replaced, so they need no identity.
 
 Everything else in a message is copied as it is: provider reasoning fields,
 new host keys, and the recalled `<memory-context>` block Hermes adds to the

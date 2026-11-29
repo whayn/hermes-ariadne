@@ -1,8 +1,9 @@
 """Session binding, archive admission and request correspondence for the tree engine.
 
 Issue #70, phase 1: what ``TreeAriadneEngine`` used from the development engines
-(``engine.AriadneEngine`` and ``rolling_engine.RollingAriadneEngine``), copied without
-the rolling journal, pins and preparation state. Behaviour is unchanged:
+(``engine.AriadneEngine`` and ``rolling_engine.RollingAriadneEngine``), without the
+rolling journal, pins and preparation state; their request proof was replaced by a
+shape check in #83:
 
 * binding and revocation scopes (``_capture``/``_current``/``_guard``): every host
   callback captures the binding first and re-checks it before writing, so a session

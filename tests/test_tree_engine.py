@@ -114,7 +114,10 @@ class World:
 
     def select(self, engine, session, tag, budget=BUDGET, *, request=None, history=None):
         history = history or restored(self.history_rows(session))
-        incoming = next(m for m in history if m.get("message_uid") == tag + "u")
+        incoming = next(
+            (m for m in history if m.get("message_uid") == tag + "u"),
+            [m for m in history if m.get("role") == "user"][-1],  # uid-less histories
+        )
         request = request or assembled(history)
         before = copy.deepcopy(request)
         frozen = copy.deepcopy(history)
@@ -375,6 +378,105 @@ def test_a_reworded_recall_block_is_copied_not_refused(home, monkeypatch):
     result, request = world.select(a, "chat-a", "E", request=request, history=history)
     assert result is not None, a.get_status()["selection"]
     assert_shape(result, request)
+
+
+def test_a_history_shifted_by_an_unstored_exchange_declines_without_uids(home, monkeypatch):
+    # Review of #83: the API server sends the client's history, without uids. An
+    # exchange this session never stored shifts every later message by one exchange;
+    # roles alone still line up, so the wrong messages would be retired.
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    foreign = [
+        {"role": "user", "content": "from another backend"},
+        {"role": "assistant", "content": "an answer stored nowhere here"},
+    ]
+    plain = [m for m in history if m["role"] != "tool" and not m.get("tool_calls")]
+    shifted = foreign + [{k: v for k, v in m.items() if k != "message_uid"} for m in plain]
+    active = [
+        r for r in world.history_rows("chat-a") if r["role"] != "tool" and not r["tool_calls"]
+    ]
+    world.db.rows = [r for r in world.db.rows if r in active]
+    result, _ = world.select(a, "chat-a", "E", history=shifted[: len(shifted) - 0])
+    assert result is None
+    assert a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
+def test_uid_less_copies_are_matched_by_their_text(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    for message in history:
+        message.pop("message_uid")
+    result, request = world.select(a, "chat-a", "E", history=history)
+    assert result is not None, a.get_status()["selection"]  # same text: same messages
+    assert_shape(result, request)
+    world.ask("chat-a", "F")  # a fresh turn, so nothing is pinned
+    history = restored(world.history_rows("chat-a"))
+    for message in history:
+        message.pop("message_uid")
+    history[0]["content"] = "not what was stored"
+    result, _ = world.select(a, "chat-a", "F", history=history)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "message_identity"
+
+
+def test_history_and_stored_rows_must_line_up_too(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    swapped = [history[1], history[0], *history[2:]]
+    request = assembled(swapped)  # the request agrees with the (wrong) history
+    result, _ = world.select(a, "chat-a", "E", request=request, history=swapped)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "request_alignment"
+
+
+def test_duplicate_uids_decline(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    world.db.rows[2]["message_uid"] = world.db.rows[0]["message_uid"]
+    history[2]["message_uid"] = history[0]["message_uid"]
+    result, _ = world.select(a, "chat-a", "E", history=history)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "message_identity"
+
+
+def test_a_tool_result_is_never_kept_without_its_call(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    request = assembled(history)
+    # Not saved yet (after the stored rows), answering a call of retired exchange A.
+    orphan = {"role": "tool", "content": "late", "tool_call_id": "call_A"}
+    request.append(orphan)
+    history.append(dict(orphan))
+    result, _ = world.select(a, "chat-a", "E", request=request, history=history)
+    assert result is None
+    assert a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
+@pytest.mark.parametrize("where", ["request", "history", "display_metadata", "stored"])
+def test_a_data_use_restriction_is_refused_not_stripped(home, monkeypatch, where):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    request = assembled(history)
+    restriction = ["withheld_prompt"]
+    if where == "request":
+        request[3]["data_use"] = restriction
+    elif where == "history":
+        history[1]["data_use"] = restriction
+    elif where == "display_metadata":
+        history[1]["display_metadata"] = {"data_use": restriction}
+    else:
+        world.db.rows[1]["display_metadata"] = json.dumps({"data_use": restriction})
+    result, _ = world.select(a, "chat-a", "E", request=request, history=history)
+    assert result is None
+    assert a.get_status()["selection"]["reason"] == "unsupported_data_use"
+
+
+def test_history_must_start_with_a_user_and_end_with_an_incoming_message(home, monkeypatch):
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    answered = history + [{"role": "assistant", "content": "already answered"}]
+    result, _ = world.select(a, "chat-a", "E", request=assembled(answered), history=answered)
+    assert result is None and a.get_status()["selection"]["reason"] == "unsupported_shape"
 
 
 def test_a_misaligned_request_declines(home, monkeypatch):

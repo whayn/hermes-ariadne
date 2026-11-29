@@ -6,8 +6,8 @@ profile (``profile_tree.render_view``: ``id+n|text`` lines, legend after them), 
 this conversation's messages from the retirement boundary on, verbatim. Nothing else
 changes; ``request_messages`` and the host history are never mutated.
 
-From ``session_binding.SessionBoundEngine`` (subclassed; it and ``host_request`` were
-split out of the development rolling engine unchanged, #70):
+From ``session_binding.SessionBoundEngine`` (subclassed; split out of the development
+rolling engine in #70, its request check replaced by ``host_request.correspond`` in #83):
 binding/lifecycle and revocation scopes, archive admission and observation of the
 session's canonical rows from SessionDB (``_observe_scope``/``_read``), the request
 correspondence check ``_validated_anchor`` (host prefix split; roles, tool-call ids and
@@ -497,12 +497,13 @@ def current_view(store, count, high):
 
 
 def _identity_shape(history, active):
-    """Counts and roles of the conversation messages without a unique ``message_uid`` (#47).
+    """Counts and roles of the conversation messages without a unique ``message_uid``.
 
-    Never content: roles are reduced to the known set. ``missing_after_canonical``: every
-    uid-less message comes after the canonical (persisted) rows, e.g. an in-flight tool
-    loop the host has not flushed yet. ``canonical``: the same counts for those rows,
-    which the identity check also covers.
+    Reported with a ``message_identity`` decline, which since #83 means a history
+    message is not its stored row (another uid, or without both uids another text) or a
+    uid repeats; a missing uid alone never declines. Never content: roles are reduced to
+    the known set. ``missing_after_canonical``: every uid-less message comes after the
+    canonical (persisted) rows. ``canonical``: the same counts for those rows.
     """
     shape = {
         "missing": None,

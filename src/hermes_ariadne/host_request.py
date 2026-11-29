@@ -6,8 +6,10 @@ copies everything else of the request unchanged. So it needs to know only:
 * where the host prefix ends (``_leading``: leading system/developer messages);
 * that the request tail, the conversation history and the canonical SessionDB rows
   line up one-to-one (``correspond``): same roles and tool-call identities position by
-  position, and the same ``message_uid`` wherever a stored row has one. Each retired
-  message then maps to the log position of its own archived row;
+  position, and each history message is its stored row (same ``message_uid``, or
+  without both uids the same text). Each retired message then maps to the log
+  position of its own archived row. Messages after the stored rows (not saved yet)
+  are never retired, so they need no identity (#47);
 * that the kept tail keeps every tool result with its call (``_tool_sequence``).
 
 Anything else in a message (provider reasoning carriers, new host keys, the recalled
@@ -20,6 +22,7 @@ import hashlib
 import json
 
 from .retrieval import _require_supported_data_use
+from .store import canonical_json
 
 
 def ascii_json_units(messages):
@@ -83,6 +86,25 @@ def _shape(message):
     return role, _call_ids(message), message.get("tool_call_id") if role == "tool" else None
 
 
+def _text(value):
+    """A message text as Hermes restores it (outer whitespace stripped); None is empty."""
+    if value is None:
+        return ""
+    return value.strip() if isinstance(value, str) else canonical_json(value)
+
+
+def _same_message(message, row):
+    """Whether a history message is the stored ``row``: same uid, or without both
+    uids the same text (the row's typed ``content`` or its sent ``api_content``)."""
+    uid, stored = message.get("message_uid"), row.get("message_uid")
+    if uid and stored:
+        return uid == stored
+    text = _text(message.get("content"))
+    return text == _text(row.get("content")) or (
+        row.get("api_content") is not None and text == _text(row.get("api_content"))
+    )
+
+
 def correspond(request, history, active):
     """Raise ``ValueError`` unless the request tail, history and stored rows line up.
 
@@ -106,10 +128,10 @@ def correspond(request, history, active):
             raise ValueError("request, history and canonical rows do not correspond")
     seen = set()
     for message, row in zip(history, active, strict=False):
-        uid, stored = message.get("message_uid"), row.get("message_uid")
         if _shape(message) != _shape(row):
             raise ValueError("request, history and canonical rows do not correspond")
-        if (uid and stored and uid != stored) or (uid and uid in seen):
+        uid = message.get("message_uid")
+        if not _same_message(message, row) or (uid and uid in seen):
             raise ValueError("missing or duplicate logical identity")
         if uid:
             seen.add(uid)
