@@ -419,6 +419,19 @@ def test_uid_less_copies_are_matched_by_their_text(home, monkeypatch):
     assert a.get_status()["selection"]["shape_check"] == "message_identity"
 
 
+def test_uid_less_tool_results_must_match_exactly(home, monkeypatch):
+    # CodeRabbit on #84: Hermes strips only user/assistant text on load
+    # (_loaded_view_content); a tool result comes back verbatim, so whitespace counts.
+    world, a = _tolerant_world(home, monkeypatch)
+    history = restored(world.history_rows("chat-a"))
+    for message in history:
+        message.pop("message_uid")
+    history[2]["content"] = "  " + history[2]["content"]  # A's tool result
+    result, _ = world.select(a, "chat-a", "E", history=history)
+    assert result is None
+    assert a.get_status()["selection"]["shape_check"] == "message_identity"
+
+
 def test_history_and_stored_rows_must_line_up_too(home, monkeypatch):
     world, a = _tolerant_world(home, monkeypatch)
     history = restored(world.history_rows("chat-a"))

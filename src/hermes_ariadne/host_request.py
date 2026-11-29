@@ -86,11 +86,17 @@ def _shape(message):
     return role, _call_ids(message), message.get("tool_call_id") if role == "tool" else None
 
 
-def _text(value):
-    """A message text as Hermes restores it (outer whitespace stripped); None is empty."""
+def _text(value, role):
+    """A message text as Hermes restores it; None is empty.
+
+    Hermes strips user/assistant strings on load (``_loaded_view_content``); other
+    roles, tool results included, come back verbatim, so they are compared exactly.
+    """
     if value is None:
         return ""
-    return value.strip() if isinstance(value, str) else canonical_json(value)
+    if not isinstance(value, str):
+        return canonical_json(value)
+    return value.strip() if role in {"user", "assistant"} else value
 
 
 def _same_message(message, row):
@@ -99,9 +105,10 @@ def _same_message(message, row):
     uid, stored = message.get("message_uid"), row.get("message_uid")
     if uid and stored:
         return uid == stored
-    text = _text(message.get("content"))
-    return text == _text(row.get("content")) or (
-        row.get("api_content") is not None and text == _text(row.get("api_content"))
+    role = row.get("role")
+    text = _text(message.get("content"), role)
+    return text == _text(row.get("content"), role) or (
+        row.get("api_content") is not None and text == _text(row.get("api_content"), role)
     )
 
 
