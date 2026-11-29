@@ -160,7 +160,7 @@ LONG_TURNS = [
 ]
 
 
-def budget_turns(run, turns=14, lines=150):
+def budget_turns(run, turns=24, lines=150):
     """Long pasted-log turns (about 9 KB each), run-unique, with one fact to recall."""
 
     def log(turn):
