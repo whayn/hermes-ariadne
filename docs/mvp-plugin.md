@@ -45,8 +45,13 @@ the full history, trying in turn:
 The first that fits is sent; memory status shows which (`step_down`,
 `compact_view`). Only when the previous and current exchange do not fit beside
 even the smallest view does Ariadne decline (`over_budget`), and Hermes sends
-the original request. A smaller view is not cache-stable with the previous
-request.
+the original request. Lines are never merged into the exchanges sent verbatim.
+
+Cost: a stepped-down view is rebuilt from the stored view on every request.
+With less verbatim alone (step 1), the view text stays stable from turn to turn,
+except when built summaries change it. With merged lines (step 2), the older lines
+can differ on every turn, so the provider's prompt cache misses for as long as a
+chat keeps needing them, typically a long chat on a small-context model (#85).
 
 Tools:
 

@@ -16,8 +16,8 @@ Phases, in order::
                the agent to save a built-in memory entry (mirror check)
     budget   – (#70 phase 4) a long chat of pasted logs that outgrows a small request
                budget; run it with ``model.context_length`` at Hermes's 64k floor and a
-               large ``tree.tail_bytes`` so the view must step down, never decline.
-               The last turn asks for a fact from the first.
+               large ``tree.tail_bytes``. It fails unless some turn stepped down and
+               none declined. The last turn asks for a fact from the first.
 
 Usage (Hermes interpreter, Hermes source on PYTHONPATH)::
 
@@ -497,6 +497,13 @@ def main():
     }
     (out / f"{phase}.json").write_text(json.dumps(receipt, indent=1, ensure_ascii=False))
     db.close()
+    if phase == "budget":
+        stepped = [t["turn"] for t in turns if (t["selection"] or {}).get("step_down")]
+        declined = [t["turn"] for t in turns if (t["selection"] or {}).get("status") != "selected"]
+        print(json.dumps({"budget": {"stepped_turns": stepped, "declined_turns": declined}}))
+        # Evidence only if the view actually had to step down, and never declined.
+        refuse(bool(stepped), "no turn stepped down: lengthen the phase or lower the budget")
+        refuse(not declined, f"turns declined: {declined}")
 
 
 if __name__ == "__main__":

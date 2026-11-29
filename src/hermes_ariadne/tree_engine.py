@@ -505,14 +505,28 @@ def current_view(store, count, high):
     return View(parts, size, base.batch, high), nodes
 
 
-def merged_view(store, view, target):
+def merged_view(store, view, target, keep_from, snapshot):
     """``view`` with its oldest lines merged into their BUILT parents until it fits
     ``target`` (UniiChat's merge order), and the built nodes of its parts. In memory
     only: the builder owns the persisted view. A part whose parent is not built stays.
-    The view keeps its own ``high``: ``target`` is only how far to merge."""
-    nodes = store.nodes()
-    parts, size = merge_parts(view.parts, view.size, target, nodes)
-    return View(parts, size, view.batch, view.high), store.nodes_for(parts)
+
+    Parts reaching ``keep_from`` (the first log position sent verbatim either way) are
+    never merged, so a kept exchange is never also inside a summary line. The view
+    keeps its own ``high``: ``target`` is only how far to merge. ``snapshot`` holds the
+    built nodes once per request (``store.nodes()`` reads the whole tree).
+    """
+    if "nodes" not in snapshot:
+        snapshot["nodes"] = store.nodes()
+    nodes = snapshot["nodes"]
+    cut = len(view.parts)
+    if keep_from is not None:
+        cut = next((i for i, p in enumerate(view.parts) if p.stop > keep_from), cut)
+    head, rest = view.parts[:cut], view.parts[cut:]
+    head_size = sum(utf8_size(nodes[p]) for p in head if p in nodes)
+    merged, merged_size = merge_parts(head, head_size, target, nodes)
+    parts = merged + rest
+    size = merged_size + (view.size - head_size)
+    return View(parts, size, view.batch, view.high), {p: nodes[p] for p in parts if p in nodes}
 
 
 def _identity_shape(history, active):
@@ -786,6 +800,7 @@ class TreeAriadneEngine(SessionBoundEngine):
                     scope, shared, request_messages, conversation_messages, active, None,
                     budget_tokens,
                 )  # fmt: skip
+            snapshot = {}  # one read of the built tree for all the steps of this request
             for step in self._step_down():
                 if not (isinstance(outcome[0], str) and outcome[0] in TOO_BIG):
                     break
@@ -798,6 +813,7 @@ class TreeAriadneEngine(SessionBoundEngine):
                     active,
                     None,
                     budget_tokens,
+                    snapshot=snapshot,
                     **step,
                 )
         except _UnsupportedDataUse:
@@ -890,7 +906,7 @@ class TreeAriadneEngine(SessionBoundEngine):
 
     def _plan(
         self, scope, shared, request, history, active, pin=None, *, compact=False,
-        tail_bytes=None, shrink=0,
+        tail_bytes=None, shrink=0, snapshot=None,
     ):  # fmt: skip
         """``(candidate, selection, diagnostics)`` or ``(reason, diagnostics)``.
 
@@ -898,6 +914,7 @@ class TreeAriadneEngine(SessionBoundEngine):
         only; nothing is persisted.
         """
         s = self._tree_settings
+        snapshot = {} if snapshot is None else snapshot
         stepped = tail_bytes is not None or shrink > 0
         tail_bytes = s.tail_bytes if tail_bytes is None else tail_bytes
         max_view, max_candidate = self._bounds()
@@ -927,7 +944,9 @@ class TreeAriadneEngine(SessionBoundEngine):
         if shrink:
             # merge_parts stops once 2 * size <= high: aim at size / 2**shrink.
             target = max(1, (2 * view.size) >> shrink)
-            view, nodes = merged_view(store, view, target)
+            kept = [p for p in own[starts[-2] :] if p is not None] if len(starts) > 1 else []
+            keep_from = min(kept) if kept else None
+            view, nodes = merged_view(store, view, target, keep_from, snapshot)
         if stepped:
             diagnostics["step_down"] = {"tail_bytes": tail_bytes, "shrink": shrink}
         if compact:
