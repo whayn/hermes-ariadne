@@ -30,7 +30,7 @@ integers). Deliberate choices beyond the plan, all in service of its invariants:
   predicate; ``leaf_source`` treats a restricted ENTRY or a restricted MESSAGE as
   restricted (fail closed), so a stale flag can never leak text.
 * ``Selection``/``select_view``/``check_selection``/``history_lines`` are the
-  coverage/budget/identity/cache checker for tests and the simulator.
+  coverage/budget/identity/cache checker, run by the engine on every selection.
 * Unbuilt history is bounded: every maximal run of consecutive unbuilt view parts renders
   as ONE range line (``view_lines``), so a fresh backfill or import, when most leaves
   are unbuilt, still fits the view's byte bound instead of one WAIT line per part.
@@ -925,7 +925,7 @@ def retirement_boundary(
 
 
 # --------------------------------------------------------------------------- #
-# Selection invariants (tests and the offline simulator)
+# Selection invariants (checked by the engine and the tests)
 # --------------------------------------------------------------------------- #
 
 

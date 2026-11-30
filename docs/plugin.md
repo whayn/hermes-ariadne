@@ -1,4 +1,8 @@
-# Ariadne plugin (MVP, issue #41; memory tree, issue #54)
+# Ariadne plugin guide
+
+What the plugin does for you is summarized in the [README](../README.md). This
+guide is the reference: how the view and tools work, what summaries cost,
+settings, install details, storage and the real-model test results.
 
 One Hermes plugin, `ariadne`, that you select in **both** settings slots:
 
@@ -7,9 +11,9 @@ One Hermes plugin, `ariadne`, that you select in **both** settings slots:
 | Memory provider | `memory.provider: ariadne` | Profile notes (`ariadne_notes`), one-way mirror of built-in memory writes, recall of relevant notes each turn, `ariadne_import` for archiving conversations |
 | Context engine | `context.engine: ariadne` | One summary tree per profile over all primary conversations; each request carries the tree view plus this chat's recent messages; tools `ariadne_zoom`, `ariadne_search`, `ariadne_memory_status` |
 
-Status: **experimental prerelease (v0.3.0); use a dedicated development profile**. The
-tree (#54) replaces the v0.2 rolling summary and past-conversation index. The
-dev-profile ship gate with a real model (one provider) is in
+Status: **experimental prerelease; use a dedicated development profile**. The
+tree replaces the v0.2 rolling summary and past-conversation index. The
+dev-profile results with a real model (one provider) are in
 [Ship gate](#ship-gate); read [Limitations](#limitations) and
 [Rollback](#rollback) before installing.
 
@@ -91,20 +95,20 @@ last chat closes, while its Hermes process is still running. On hosts with
 plugin idle tasks, the `resume-tree` task wakes an existing backlog without
 opening a chat. It runs on the first eligible maintenance poll and no more
 than once an hour; that cadence persists across restarts. On older hosts,
-opening a chat still wakes the builder. **Recommended: pin a faster, cheaper
-model** with the
-`auxiliary.ariadne_summary` block (`provider`, `model`, `base_url`, `api_key`,
-`timeout`, like Hermes's other auxiliary tasks; the Hermes auxiliary settings
-UI lists it as "Ariadne summaries"). In the real runs Mistral Large took about
-60-120 s per call. Each call was about 6-13k tokens (its context view reaches up
-to `seen_high`).
+opening a chat still wakes the builder. To use another model for summaries, set
+the `auxiliary.ariadne_summary` block (`provider`, `model`, `base_url`,
+`api_key`, `timeout`, like Hermes's other auxiliary tasks; the Hermes auxiliary
+settings UI lists it as "Ariadne summaries"). Nothing assumes access to a
+particular cheaper model. In the real runs Mistral Large took about 60-120 s per
+call. Each call was about 6-13k tokens (its context view reaches up to
+`seen_high`).
 
 ```bash
 hermes config set auxiliary.ariadne_summary.provider <provider>
 hermes config set auxiliary.ariadne_summary.model <model>
 ```
 
-Checked on Hermes 0.23.3: with the plugin loaded, the task resolves to the pinned
+Checked on Hermes 0.23.3 and 0.23.5: with the plugin loaded, the task resolves to the pinned
 provider and model. `hermes config get` warns that `auxiliary.ariadne_summary` is
 not a recognized key, because the CLI checks keys before plugins register their
 tasks; the setting is still read.
@@ -219,7 +223,7 @@ which the engine needs to write summaries, so the plugin must be enabled there
 too. `plugin.yaml` declares `kind: standalone` for the same reason: without it,
 Hermes classifies the plugin as memory-only and never loads it generally.
 
-## How registration works
+## How it plugs into Hermes
 
 Hermes calls the same `register(ctx)` from three loaders (checked against the
 installed host source and exercised by `tests/test_mvp_native.py`):
@@ -230,6 +234,15 @@ installed host source and exercised by `tests/test_mvp_native.py`):
 3. **Context-engine directory loader** (no `ctx.llm`): registers nothing. Hermes
    logs `Context engine 'ariadne' loaded but no engine instance found` and then
    uses the general manager's engine. This message is expected.
+
+The engine then uses only Hermes's plugin hooks: `clone_for_agent` (one engine
+per agent), `bind_session_state` and `on_session_start` (the attached session's
+stored rows in `state.db`), `on_turn_complete` and `on_session_end` (archive the
+turn's rows), `select_context` (the request with the view, or `None` to let
+Hermes send its own), and its tools. It never asks Hermes to compress
+(`should_compress` is always false, `compress` returns the messages unchanged).
+It reads Hermes's history and never writes it. Message identity is Hermes's `message_uid`; a message without one is matched
+by its text.
 
 ## Notes
 
@@ -306,9 +319,10 @@ still refused (`unsupported_data_use`), never stripped.
 
 The v0.2 (rolling) results are in the `v0.2.1` tag's copy of this document.
 
-The tree runs below used real Hermes (`caafe53`, 0.23.3) with Mistral
-`mistral-large-4` as chat and summary model, in the dedicated dev profile
-`ariadne-mvp`, plugin at `6c58490` and later `4b71920`.
+The script is `scripts/mvp_ship_gate.py` (phases `import`, `long`, `restart`,
+`newchat`, `probe`, `budget`). The first tree runs below used real Hermes
+(`caafe53`, 0.23.3) with Mistral `mistral-large-4` as chat and summary model, in
+the dedicated dev profile `ariadne-mvp`, plugin at `6c58490` and later `4b71920`.
 
 - **First start:** the 215 archived messages were backfilled into the tree.
 - **Requests:** all 17 requests across the probe, import, long, restart and
@@ -333,17 +347,34 @@ The tree runs below used real Hermes (`caafe53`, 0.23.3) with Mistral
   were lost again (that build kept them blocked; they are now asked again). 4 calls hit the old 120 s timeout, which is
   why the defaults are now `timeout` 300 and `exit_wait` 120.
 
+Later runs on Hermes 0.23.5 (same model; chat at reasoning effort medium,
+summaries at low):
+
+- **Failures retry on their own (#76):** with summary calls forced to time out
+  (`timeout: 1`), the failed summaries were asked again after a restart and all
+  built; none were left retrying, with no manual `retry`.
+- **Interrupted turn (#79):** after an interrupted turn the next requests still
+  selected (33 messages retired, exact recall of the earlier codewords).
+- **Over budget (#86):** `budget` phase, `model.context_length` 64000 (Hermes's
+  minimum) and `tail_bytes` 1000000. Turns 1-17 were sent verbatim, growing to
+  59,400 of 59,904 available tokens; from turn 18 every turn stepped down
+  (`tail_bytes` 0), retiring 20-36 messages and bringing the request back to
+  about 41k tokens. All 25 requests selected; the last turn recalled the
+  turn-1 serial number exactly through `ariadne_search`. Only the first step
+  (less verbatim) was needed; merged lines and the compact index are covered by
+  tests only.
+
 Not measured: other providers, very large archives, strict local chat
 templates.
 
 ## Limitations
 
 - One provider (Mistral `mistral-large-4`) was tested with a real model, on
-  Hermes `caafe53` (0.23.3); CI pins Hermes `c627ec8`. Other providers and Hermes
+  Hermes 0.23.3 and 0.23.5; CI pins Hermes `c627ec8`. Other providers and Hermes
   builds are unverified.
 - Building summaries is slow and costly on large models (60-120 s and 6-13k
   tokens per call in the runs above); a big import or backfill takes a while.
-  Pin a cheaper model under `auxiliary.ariadne_summary`.
+  Another model can be pinned under `auxiliary.ariadne_summary`.
 - The view is an assistant message at the start of the request. Not verified on
   Gemini native or on strict local chat templates that need user-first turns.
 - Any chat in the profile sees all other primary chats' summaries and exact
@@ -370,5 +401,5 @@ hermes plugins remove ariadne               # optional
 Ariadne's data stays in `$HERMES_HOME/ariadne/` (archive, tree, notes)
 until you delete that directory. To go back to an earlier plugin revision, run
 `hermes plugins install whayn/hermes-ariadne --ref <full commit SHA> --force`.
-Note stores are migrated forward in place (in place); an older revision
+Note and tree stores are migrated forward in place; an older revision
 refuses a newer store rather than misreading it.

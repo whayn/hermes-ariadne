@@ -17,8 +17,8 @@ queued diagnostics. Summaries are built by
 the shared background ``tree_builder.TreeBuilder``; a turn never waits for them.
 
 Placement of the view (adapter evidence, installed Hermes 0.23.3 ``caafe53``): the view
-is an ``assistant`` message right after the host prefix, the same shape the shipped
-rolling engine sends, and it is ALWAYS followed by a user message (the tail starts at
+is an ``assistant`` message right after the host prefix, the same shape the v0.2
+rolling engine sent, and it is ALWAYS followed by a user message (the tail starts at
 an exchange start; otherwise the engine declines). Per adapter:
 
 * Anthropic: ``agent/anthropic_message_convert.py`` ``_ensure_leading_user_turn``
@@ -30,7 +30,7 @@ an exchange start; otherwise the engine declines). Per adapter:
 * Codex/OpenAI Responses: ``agent/codex_responses_adapter.py`` (l.715-761) emits an
   assistant input item as is; Responses input accepts assistant items anywhere.
 * Chat Completions (OpenAI-compatible, incl. Mistral): no leading-role guard in
-  ``agent/transports/chat_completions.py``; the rolling ship gate (docs/mvp-plugin.md)
+  ``agent/transports/chat_completions.py``; the ship gate (docs/plugin.md)
   ran this exact system -> assistant -> user shape on Mistral ``mistral-large-4``.
   Strict local chat templates that require user-first alternation are NOT verified.
 * Gemini native: ``agent/gemini_native_adapter.py`` ``_merge_alternating`` (l.397-428)
