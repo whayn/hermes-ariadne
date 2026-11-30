@@ -498,10 +498,17 @@ def main():
     (out / f"{phase}.json").write_text(json.dumps(receipt, indent=1, ensure_ascii=False))
     db.close()
     if phase == "budget":
-        stepped = [t["turn"] for t in turns if (t["selection"] or {}).get("step_down")]
+
+        def smaller(selection):
+            return bool(selection.get("step_down") or selection.get("compact_view"))
+
+        stepped = [t["turn"] for t in turns if smaller(t["selection"] or {})]
         declined = [t["turn"] for t in turns if (t["selection"] or {}).get("status") != "selected"]
+        failed = [t["turn"] for t in turns if t["failed"]]
         print(json.dumps({"budget": {"stepped_turns": stepped, "declined_turns": declined}}))
-        # Evidence only if the view actually had to step down, and never declined.
+        # Evidence only if every prompt completed, the view actually had to step down
+        # (or fall back to the index), and no turn declined.
+        refuse(len(turns) == len(prompts) and not failed, f"incomplete run, failed: {failed}")
         refuse(bool(stepped), "no turn stepped down: lengthen the phase or lower the budget")
         refuse(not declined, f"turns declined: {declined}")
 

@@ -801,9 +801,13 @@ class TreeAriadneEngine(SessionBoundEngine):
                     budget_tokens,
                 )  # fmt: skip
             snapshot = {}  # one read of the built tree for all the steps of this request
+            too_big = TOO_BIG
             for step in self._step_down():
-                if not (isinstance(outcome[0], str) and outcome[0] in TOO_BIG):
+                if not (isinstance(outcome[0], str) and outcome[0] in too_big):
                     break
+                # A merged step can grow the view past its own bound (a parent summary
+                # longer than its children): that step is unusable, the next may fit.
+                too_big = TOO_BIG | {"invariant_budget"}
                 # Too big: a smaller view rather than the full history (#70, phase 4).
                 outcome = self._attempt(
                     scope,

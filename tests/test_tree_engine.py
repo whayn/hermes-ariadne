@@ -602,6 +602,37 @@ def test_then_merges_older_lines_further(home, monkeypatch):
     assert merged[3:] == request[2:]
 
 
+def test_a_merge_that_grows_the_view_still_reaches_the_index(home, monkeypatch):
+    # CodeRabbit on #86: a parent summary can be longer than its children, so a
+    # merge step can push the view over its byte bound (invariant_budget). That
+    # step is unusable, but later steps (the index) must still be tried. The real
+    # builder rarely leaves such a view, so the merged lines are inflated here.
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("archive")
+    for index in range(40):
+        world.turn(a, "archive", f"T{index}")
+    world.build(a)
+    b = world.engine("current")
+    world.ask("current", "N")
+    monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
+    real = tree_engine.merged_view
+
+    def grown(store, view, *args):
+        merged, nodes = real(store, view, *args)
+        return merged, {part: "P" * (2 * view.high) for part in nodes}
+
+    monkeypatch.setattr(tree_engine, "merged_view", grown)
+    monkeypatch.setattr(
+        b, "_step_down", lambda: iter([{"tail_bytes": 0, "shrink": 1}, {"compact": True}])
+    )
+    normal, _ = _sized(world, b, "current", "N")
+    budget = tree_engine.RESERVE_TOKENS + len(json.dumps(normal)) - 1
+    result, _ = _sized(world, b, "current", "N", budget)
+    selection = b.get_status()["selection"]
+    assert result is not None, selection
+    assert selection["compact_view"] is True
+
+
 def test_all_the_steps_of_one_request_read_the_tree_once(home, monkeypatch):
     # Review of phase 4: store.nodes() reads every built node; once per shrink step
     # cost seconds per request on large profiles.
@@ -648,7 +679,7 @@ def test_merged_lines_never_reach_the_exchanges_kept_verbatim(home, monkeypatch)
         ref = line.split("|", 1)[0]
         if "+" in ref:
             first, size = map(int, ref.split("+"))
-            assert first + size <= kept_from or first >= kept_from, line
+            assert first + size <= kept_from, line  # never summarizes a kept message
 
 
 def test_a_long_chat_over_budget_always_gets_a_view(home, monkeypatch):

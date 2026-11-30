@@ -43,9 +43,11 @@ the full history, trying in turn:
    summary text, with all of this chat's messages verbatim.
 
 The first that fits is sent; memory status shows which (`step_down`,
-`compact_view`). Only when the previous and current exchange do not fit beside
+`compact_view`). Only when the messages that must stay verbatim do not fit beside
 even the smallest view does Ariadne decline (`over_budget`), and Hermes sends
-the original request. Lines are never merged into the exchanges sent verbatim.
+the original request. Those are the previous and current exchange, plus any
+older exchange whose summaries are not built yet (the compact index keeps this
+whole chat verbatim). Lines are never merged into the exchanges sent verbatim.
 
 Cost: a stepped-down view is rebuilt from the stored view on every request.
 With less verbatim alone (step 1), the view text stays stable from turn to turn,
