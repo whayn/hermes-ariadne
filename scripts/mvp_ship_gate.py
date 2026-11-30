@@ -14,6 +14,10 @@ Phases, in order::
     restart  – a new process continues the long conversation for one turn
     newchat  – a brand-new chat asks about imported and earlier-chat facts, then asks
                the agent to save a built-in memory entry (mirror check)
+    budget   – (#70 phase 4) a long chat of pasted logs that outgrows a small request
+               budget; run it with ``model.context_length`` at Hermes's 64k floor and a
+               large ``tree.tail_bytes``. It fails unless some turn stepped down and
+               none declined. The last turn asks for a fact from the first.
 
 Usage (Hermes interpreter, Hermes source on PYTHONPATH)::
 
@@ -38,6 +42,7 @@ SESSIONS = {
     "long": "gate-long",
     "newchat": "gate-newchat",
     "probe": "gate-probe",
+    "budget": "gate-budget",
 }
 
 EXPORT = [
@@ -153,6 +158,28 @@ LONG_TURNS = [
     "conversation? If it is no longer in your context, use your Ariadne tools to check "
     "this conversation's originals.",
 ]
+
+
+def budget_turns(run, turns=24, lines=150):
+    """Long pasted-log turns (about 9 KB each), run-unique, with one fact to recall."""
+
+    def log(turn):
+        return "\n".join(
+            f"{turn:02d}:{i:03d} sensor otter-{run} {18 + (turn * 7 + i) % 9}.{i % 10} C "
+            f"humidity {40 + (turn + i) % 30}% battery {100 - (turn + i) % 50}%"
+            for i in range(lines)
+        )
+
+    first = f"The gateway's serial number is SN-{run.upper()}-7731. Here is today's log:\n"
+    middle = "Here is the next log, just keep it in mind:\n"
+    prompts = [(first if t == 0 else middle) + log(t) for t in range(turns - 1)]
+    return prompts + [
+        "Without guessing: what serial number did I give for the gateway at the very "
+        "start of THIS conversation? If it is no longer in your context, use your "
+        "Ariadne tools to check this conversation's originals."
+    ]
+
+
 RESTART_TURN = (
     "In THIS conversation, what names did I give the living-room and kitchen sensors? "
     "Check this conversation's originals with your Ariadne tools if they are not in "
@@ -377,6 +404,8 @@ def main():
         prompts = [RESTART_TURN]
     elif phase == "probe":
         prompts = ["Say hi in five words."]
+    elif phase == "budget":
+        prompts = budget_turns(run)
     else:
         # Run-unique fact, so an identical earlier mirror note cannot mask a missing write.
         prompts = [p.replace("metric units", f"metric units (gate {run})") for p in NEWCHAT_TURNS]
@@ -416,6 +445,10 @@ def main():
                         "summary_bytes",
                         "cache_checked",
                         "log_count",
+                        "step_down",
+                        "compact_view",
+                        "measured_tokens",
+                        "available_tokens",
                     )
                 },
                 "tree": tree_status(),
@@ -464,6 +497,20 @@ def main():
     }
     (out / f"{phase}.json").write_text(json.dumps(receipt, indent=1, ensure_ascii=False))
     db.close()
+    if phase == "budget":
+
+        def smaller(selection):
+            return bool(selection.get("step_down") or selection.get("compact_view"))
+
+        stepped = [t["turn"] for t in turns if smaller(t["selection"] or {})]
+        declined = [t["turn"] for t in turns if (t["selection"] or {}).get("status") != "selected"]
+        failed = [t["turn"] for t in turns if t["failed"]]
+        print(json.dumps({"budget": {"stepped_turns": stepped, "declined_turns": declined}}))
+        # Evidence only if every prompt completed, the view actually had to step down
+        # (or fall back to the index), and no turn declined.
+        refuse(len(turns) == len(prompts) and not failed, f"incomplete run, failed: {failed}")
+        refuse(bool(stepped), "no turn stepped down: lengthen the phase or lower the budget")
+        refuse(not declined, f"turns declined: {declined}")
 
 
 if __name__ == "__main__":

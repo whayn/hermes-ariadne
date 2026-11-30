@@ -220,3 +220,42 @@ def test_parts_and_roots_cover_a_prefix_with_exclusive_stops():
     assert hash(part) == hash(Part(3, 2))
     with pytest.raises(FrozenInstanceError):
         part.index = 9
+
+
+# -- merge_parts (#70 phase 4) ---------------------------------------------------------
+
+
+def _leaves(n):
+    from hermes_ariadne.tree import Part
+
+    return tuple(Part(0, i) for i in range(n))
+
+
+def test_merge_parts_reaches_its_target_with_built_parents_only():
+    from hermes_ariadne.tree import Part, merge_parts
+
+    parts = _leaves(8)
+    nodes = {p: "x" * 10 for p in parts}  # 80 bytes of leaves
+    nodes.update({Part(1, i): "y" * 10 for i in range(4)})
+    merged, size = merge_parts(parts, 80, 80, nodes)  # target: half, 40 bytes
+    assert 2 * size <= 80 and sum(p.level == 1 for p in merged) >= 2
+    assert merged[-1].stop == 8 and [p.start for p in merged] == sorted(p.start for p in merged)
+    # nothing above level 1 is built: merging stops there however small the target
+    merged, size = merge_parts(parts, 80, 1, nodes)
+    assert merged == tuple(Part(1, i) for i in range(4)) and size == 40
+
+
+def test_merge_parts_never_merges_an_unbuilt_parent():
+    from hermes_ariadne.tree import Part, merge_parts
+
+    parts = _leaves(4)
+    nodes = {p: "x" * 10 for p in parts} | {Part(1, 1): "y"}  # (1, 0) is not built
+    merged, _ = merge_parts(parts, 40, 1, nodes)
+    assert merged == (Part(0, 0), Part(0, 1), Part(1, 1))
+
+
+def test_merge_parts_validates_its_target():
+    from hermes_ariadne.tree import merge_parts
+
+    with pytest.raises(ValueError):
+        merge_parts(_leaves(2), 0, -1, {})

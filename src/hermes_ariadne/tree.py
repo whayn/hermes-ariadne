@@ -206,6 +206,15 @@ def _merge(
     return tuple(part for part in current if part is not None), size
 
 
+def merge_parts(
+    parts: tuple[Part, ...], size: int, high: int, nodes: Mapping[Part, str]
+) -> tuple[tuple[Part, ...], int]:
+    """Merge ready adjacent siblings of ``parts`` (oldest-due first) until ``2 * size``
+    is at most ``high`` or nothing more is built: ``(parts, built bytes)``."""
+    _integer("high", high, maximum=_MAX_COUNT)
+    return _merge(tuple(parts), size, high, nodes)
+
+
 def render_lines(
     view: View, nodes: Mapping[Part, str], *, end: int | None = None
 ) -> tuple[str, ...]:
