@@ -120,20 +120,22 @@ thousands of calls; the first real run made about 210 calls (~2.1M tokens) for
 
 Failed summaries never stop the tree, they only delay it (as in UniiChat),
 except a summary that fails every time (see the cost below). A
-summary call that fails (provider error, timeout after `timeout` seconds, an
-unusable answer) is asked again after `retry_base` seconds (30), doubling with
+summary call that fails (provider error, timeout after `timeout` seconds, a
+non-text result) is asked again after `retry_base` seconds (30), doubling with
 each consecutive failure up to `retry_max` (3600); the schedule survives
 restarts. After two failed calls in a row in a lane (live chats or imports), that
 lane sends no new summary call until the failed ones are due again, so an outage
 is probed by a few calls per wait rather than one per pending summary; a failing
 import never pauses the live lane. When a process exits it waits up to
 `exit_wait` seconds (120) for in-flight calls; a summary lost with its process is
-asked again on the next start.
+asked again on the next start. An empty answer is treated as a refusal: that
+line shows its source text, clipped, instead of a summary. An answer over the
+size limit is asked again, up to `tries` times, and the shortest is kept.
 
 Cost of failures: each retry is a new call, and a failed call may still have
 been billed by the provider. During an outage the failed summaries are asked
-again after 30 s, 1, 2, 4… minutes, so about 8 times each in the first hour and
-then once an hour, up to `jobs` (4) summaries per lane at a time. A summary that
+again after 30 s, 1, 2, 4… minutes, so at most 7 calls each in the first hour
+and then one an hour, up to `jobs` (4) summaries per lane at a time. A summary that
 fails every time while the provider works (for example a request too large for
 a pinned model's context window) is retried once an hour indefinitely and its
 older history is not merged above it. Set `max_jobs` or
@@ -235,11 +237,12 @@ installed host source and exercised by `tests/test_mvp_native.py`):
    logs `Context engine 'ariadne' loaded but no engine instance found` and then
    uses the general manager's engine. This message is expected.
 
-The engine then uses only Hermes's plugin hooks: `clone_for_agent` (one engine
+The engine then uses only Hermes's plugin hooks, mainly: `clone_for_agent` (one engine
 per agent), `bind_session_state` and `on_session_start` (the attached session's
 stored rows in `state.db`), `on_turn_complete` and `on_session_end` (archive the
 turn's rows), `select_context` (the request with the view, or `None` to let
-Hermes send its own), and its tools. It never asks Hermes to compress
+Hermes send its own), its tools and `get_status`, plus the `resume-tree` idle
+task. It never asks Hermes to compress
 (`should_compress` is always false, `compress` returns the messages unchanged).
 It reads Hermes's history and never writes it. Message identity is Hermes's `message_uid`; a message without one is matched
 by its text.
@@ -317,7 +320,7 @@ still refused (`unsupported_data_use`), never stripped.
 
 ## Ship gate
 
-The v0.2 (rolling) results are in the `v0.2.1` tag's copy of this document.
+The v0.2 (rolling) results are in `docs/mvp-plugin.md` at the `v0.2.1` tag.
 
 The script is `scripts/mvp_ship_gate.py` (phases `import`, `long`, `restart`,
 `newchat`, `probe`, `budget`). The first tree runs below used real Hermes

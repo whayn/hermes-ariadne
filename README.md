@@ -32,14 +32,16 @@ no Hermes core patches.
 ## What never blocks
 
 - **Summaries are written in the background.** A turn never waits for them.
-- **Failures only delay.** A failed summary call (outage, timeout, unusable
-  answer) is asked again on its own, after 30 s at first and doubling up to an
+- **Failures only delay.** A failed summary call (outage, timeout) is asked
+  again on its own, after 30 s at first and doubling up to an
   hour, across restarts too. A failing import never holds up the live chat.
 - **Always a view.** When a request would be too big, Ariadne sends a smaller
   view instead of the full history: less verbatim, then coarser lines, then a
-  navigation-only index. It falls back to the full history only when the
-  messages that must stay verbatim (the last two exchanges, and older ones not
-  summarized yet) do not fit on their own.
+  navigation-only index. It falls back to the full history when the messages
+  that must stay verbatim (the last two exchanges, and older ones not
+  summarized yet) do not fit on their own, and for requests it cannot represent
+  (a new profile with nothing summarized yet, subagents, unusual message
+  shapes); `ariadne_memory_status` shows the reason.
 
 ## What it costs
 

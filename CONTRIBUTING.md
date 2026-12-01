@@ -82,7 +82,7 @@ settings as part of a contribution. Maintainer-authored work in this checkout us
 ## Development and verification
 
 Use a separate development environment. Do not install into or modify a managed
-Hermes runtime. See the README for installation and host-test setup.
+Hermes runtime. See the README for installation; host-test setup is below.
 
 ```bash
 python3 -m venv .venv
