@@ -1,7 +1,7 @@
 """Combined Ariadne plugin registration (memory provider + context engine).
 
 Hermes runs ``register(ctx)`` through three loaders, each with a different
-context (verified against the installed host; see docs/mvp-plugin.md):
+context (verified against the installed host; see docs/plugin.md):
 
 * the general plugin manager's full ``PluginContext`` (has ``ctx.llm``):
   registers the context engine; its memory registration is recorded inertly;

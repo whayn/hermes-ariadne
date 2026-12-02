@@ -2,8 +2,8 @@
 
 Ariadne is a small, experimental Hermes plugin: the `ariadne` memory provider and
 the `ariadne` context engine, which builds profile summaries in the background.
-Correctness, archive integrity and reviewable changes come before feature count.
-Read the [README](README.md) for shipped behavior.
+Read the [README](README.md) for what it does and [AGENTS.md](AGENTS.md) for the
+product contract and the data rules every change must keep.
 
 ## Before starting
 
@@ -40,8 +40,8 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/):
 type(scope): short imperative description
 ```
 
-The scope is optional; use an existing subsystem when it helps (`archive`,
-`engine`, `install`, `ci`, `docs`, `deps`, `repo`). Allowed types:
+The scope is optional; use an existing subsystem when it helps (`tree`, `notes`,
+`import`, `archive`, `ci`, `docs`, `deps`, `repo`). Allowed types:
 
 | Type | Meaning |
 | --- | --- |
@@ -59,7 +59,7 @@ The scope is optional; use an existing subsystem when it helps (`archive`,
 Examples:
 
 ```text
-feat(engine): add bounded context selection
+feat(tree): step the view down instead of declining
 fix(archive): retain message revisions across retries
 test: cover interrupted archive transactions
 chore(repo): establish public contribution workflow
@@ -82,7 +82,7 @@ settings as part of a contribution. Maintainer-authored work in this checkout us
 ## Development and verification
 
 Use a separate development environment. Do not install into or modify a managed
-Hermes runtime. See the README for installation and host-test setup.
+Hermes runtime. See the README for installation; host-test setup is below.
 
 ```bash
 python3 -m venv .venv
@@ -124,8 +124,8 @@ a draft, and disclose missing verification. A draft is not a promise of acceptan
 
 - Include tests and docs with behavior changes.
 - Explain compatibility, schema/migration, privacy and performance implications.
-- For a context compiler, explicitly verify budget bounds, source coverage,
-  tool-call/result integrity, recent-turn fidelity and stable prompt prefixes.
+- For a change to what requests carry, check it against the Code Review Rules in
+  [AGENTS.md](AGENTS.md#code-review-rules).
 - AI-assisted contributions are welcome. The author owns the result. For material
   agent-assisted work, state the model/harness and which checks were actually run;
   do not paste private prompts or fabricate review/testing claims.
@@ -144,14 +144,10 @@ they do not certify correctness, and a request or reaction is not a completed
 review.
 
 Bot findings are triaged by the PR's author (usually an agent), not by the
-maintainer: every finding is sorted into fix (a reproducible defect in the shipped
-plugin, fixed with a failing test first), decline (hypothetical, out of scope,
-development-engine code, or contrary to the product goal), or follow-up issue.
-The author posts one triage comment stating each finding's bucket, action and
-plain-language user impact, and escalates unclear cases and any finding it
-declines despite user-visible harm. One bot round per
-PR; review findings never add rules to `AGENTS.md` on their own. The full policy
-is in [AGENTS.md](AGENTS.md#review-triage), next to the Code Review Rules.
+maintainer, as described in [AGENTS.md](AGENTS.md#review-triage): fix
+reproducible defects with a failing test first, decline the rest with a reason
+or move them to an issue, and post one triage comment with each finding's
+user impact.
 
 Before handoff, an independent agent reviews the frozen diff against its issue's
 scope and acceptance criteria. Do not claim a review ran if setup or authorization
@@ -180,7 +176,7 @@ not planned, or superseded. Do not silently bury follow-up work in PR comments.
 
 Contributions are under [Apache-2.0](LICENSE), without a separate CLA. Retain any
 upstream copyright, license and NOTICE obligations when code is actually ported.
-The offline pure tree/view module is ported from the pinned UniiChat source;
+The tree/view module (`tree.py`) is ported from the pinned UniiChat source;
 retain its notices in source and distribution artifacts (see NOTICE).
 
 Keep `main` installable as an experimental development milestone. Version tags
