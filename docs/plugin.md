@@ -53,11 +53,14 @@ the original request. Those are the previous and current exchange, plus any
 older exchange whose summaries are not built yet (the compact index keeps this
 whole chat verbatim). Lines are never merged into the exchanges sent verbatim.
 
-Cost: a stepped-down view is rebuilt from the stored view on every request.
-With less verbatim alone (step 1), the view text stays stable from turn to turn,
-except when built summaries change it. With merged lines (step 2), the older lines
-can differ on every turn, so the provider's prompt cache misses for as long as a
-chat keeps needing them, typically a long chat on a small-context model (#85).
+Prompt cache: with less verbatim alone (step 1), the view text stays stable from
+turn to turn, as for the normal view. With merged lines (step 2), each chat keeps
+its own merged view, the way UniiChat keeps its views: new lines are appended at
+the end, and only when it outgrows its limit does it merge down to half of it, so
+the earlier lines change once per batch rather than on every turn. It is kept in
+memory: a restart, or a turn where less merging fits again, starts it afresh
+(one cache miss). `cache_checked` in memory status shows when a request was
+checked to extend the previous one.
 
 Tools:
 

@@ -602,6 +602,82 @@ def test_then_merges_older_lines_further(home, monkeypatch):
     assert merged[3:] == request[2:]
 
 
+def test_a_merged_view_stays_cache_stable_across_turns(home, monkeypatch):
+    # #85: the merged view was recomputed from the stored view on every request, so
+    # its early lines changed turn to turn and the prompt cache missed. Like UniiChat's
+    # views it is now kept per chat: new lines are appended, and it merges again (down
+    # to half its limit) only once it outgrows that limit.
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("archive")
+    for index in range(40):
+        world.turn(a, "archive", f"T{index}")
+    world.build(a)
+    b = world.engine("current")
+    monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
+    world.ask("current", "N0")
+    normal, _ = _sized(world, b, "current", "N0")
+    first, _ = _sized(
+        world, b, "current", "N0", tree_engine.RESERVE_TOKENS + len(json.dumps(normal)) - 1
+    )
+    assert first is not None and b.get_status()["selection"]["step_down"]["shrink"] >= 1
+    # A budget with room for a few more exchanges, but not for the unmerged view.
+    budget = tree_engine.RESERVE_TOKENS + len(json.dumps(first)) + 1500
+    assert budget < tree_engine.RESERVE_TOKENS + len(json.dumps(normal))
+    db_rows = [r for r in world.db.rows if r["session_id"] == "current"]
+    world.db.rows = [r for r in world.db.rows if r not in db_rows]
+    world.turn(b, "current", "N0")
+    world.build(b)
+    previous = None
+    for index in range(1, 5):
+        world.ask("current", f"N{index}")
+        result, _ = _sized(world, b, "current", f"N{index}", budget)
+        selection = b.get_status()["selection"]
+        assert result is not None, selection
+        assert selection["step_down"]["shrink"] >= 1
+        lines = _view_lines(result)
+        if previous is not None:
+            assert selection["cache_checked"] is True, selection
+            assert lines[: len(previous) - 1] == previous[:-1]  # only a wait run may grow
+        previous = lines
+        world.db.rows = [
+            r
+            for r in world.db.rows
+            if not (r["session_id"] == "current" and r.get("message_uid") == f"N{index}u")
+        ]
+        world.turn(b, "current", f"N{index}")
+        world.build(b)  # older exchanges get summaries, as in a real chat
+
+
+def test_a_kept_stepped_view_merges_again_only_past_its_limit(home, monkeypatch):
+    # The kept view grows by appended lines; past its own limit it merges down to half
+    # of it (one cache break per batch), and it is dropped once a request fits with
+    # less merging.
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("archive")
+    for index in range(40):
+        world.turn(a, "archive", f"T{index}")
+    world.build(a)
+    b = world.engine("current")
+    monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
+    world.ask("current", "Q")
+    normal, _ = _sized(world, b, "current", "Q")
+    budget = tree_engine.RESERVE_TOKENS + len(json.dumps(normal)) - 1
+    assert _sized(world, b, "current", "Q", budget)[0] is not None
+    session, kept = b._stepped
+    assert session == "current" and 2 * kept.size <= kept.high
+    end = kept.parts[-1].stop
+    # Past its limit (here: the limit lowered under its size), the next request merges
+    # the kept view down to half of that limit, keeping its start.
+    b._stepped = (session, View(kept.parts, kept.size, kept.batch, max(1, kept.size - 1)))
+    assert _sized(world, b, "current", "Q", budget)[0] is not None
+    _, again = b._stepped
+    assert again.parts[-1].stop == end and len(again.parts) < len(kept.parts)
+    assert 2 * again.size <= again.high
+    # Plenty of budget: the ordinary view fits, and the kept one is dropped.
+    assert _sized(world, b, "current", "Q")[0] is not None
+    assert b._stepped is None
+
+
 def test_a_merge_that_grows_the_view_still_reaches_the_index(home, monkeypatch):
     # CodeRabbit on #86: a parent summary can be longer than its children, so a
     # merge step can push the view over its byte bound (invariant_budget). That
@@ -697,12 +773,17 @@ def test_a_long_chat_over_budget_always_gets_a_view(home, monkeypatch):
     world.ask("chat", "Q")
     monkeypatch.setattr(b, "_measure", lambda messages: len(json.dumps(messages)))
     normal, request = _sized(world, b, "chat", "Q")
+
+    def fresh(budget):  # each budget on its own: no stepped view kept from another
+        b._stepped = None
+        return _sized(world, b, "chat", "Q", budget)
+
     starts = [i for i, m in enumerate(request[2:]) if m["role"] == "user"]
     must_keep = len(json.dumps(request[:2] + request[2 + starts[-2] :]))
     full = len(json.dumps(normal))
     declined_above_floor = []
     for size in range(full, must_keep - 1, -max(1, (full - must_keep) // 25)):
-        result, _ = _sized(world, b, "chat", "Q", tree_engine.RESERVE_TOKENS + size)
+        result, _ = fresh(tree_engine.RESERVE_TOKENS + size)
         if result is None:
             reason = b.get_status()["selection"]["reason"]
             assert reason == "over_budget"  # the only reason left for a too-small budget
@@ -716,11 +797,11 @@ def test_a_long_chat_over_budget_always_gets_a_view(home, monkeypatch):
     lo, hi = must_keep, full
     while lo < hi:
         mid = (lo + hi) // 2
-        if _sized(world, b, "chat", "Q", tree_engine.RESERVE_TOKENS + mid)[0] is None:
+        if fresh(tree_engine.RESERVE_TOKENS + mid)[0] is None:
             lo = mid + 1
         else:
             hi = mid
-    assert _sized(world, b, "chat", "Q", tree_engine.RESERVE_TOKENS + lo)[0] is not None
+    assert fresh(tree_engine.RESERVE_TOKENS + lo)[0] is not None
     selection = b.get_status()["selection"]
     assert (
         selection.get("compact_view") or selection["step_down"]["shrink"] == tree_engine.MERGE_ALL
