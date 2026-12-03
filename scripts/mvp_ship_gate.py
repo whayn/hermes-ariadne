@@ -18,6 +18,11 @@ Phases, in order::
                budget; run it with ``model.context_length`` at Hermes's 64k floor and a
                large ``tree.tail_bytes``. It fails unless some turn stepped down and
                none declined. The last turn asks for a fact from the first.
+    cache    – (#85) the same 64k setup with ~80 KB pastes, so even the last two
+               exchanges beside the view need merged lines (step 2); waits for the
+               builder between turns (``GATE_TURN_DRAIN`` seconds, default 600). It
+               fails unless a later turn reused the chat's kept merged view and was
+               checked to extend the previous request (``cache_checked``).
 
 Usage (Hermes interpreter, Hermes source on PYTHONPATH)::
 
@@ -43,6 +48,7 @@ SESSIONS = {
     "newchat": "gate-newchat",
     "probe": "gate-probe",
     "budget": "gate-budget",
+    "cache": "gate-cache",
 }
 
 EXPORT = [
@@ -406,6 +412,8 @@ def main():
         prompts = ["Say hi in five words."]
     elif phase == "budget":
         prompts = budget_turns(run)
+    elif phase == "cache":
+        prompts = budget_turns(run, turns=7, lines=1300)
     else:
         # Run-unique fact, so an identical earlier mirror note cannot mask a missing write.
         prompts = [p.replace("metric units", f"metric units (gate {run})") for p in NEWCHAT_TURNS]
@@ -473,6 +481,8 @@ def main():
         )
         if turns[-1]["failed"]:
             break
+        if phase == "cache":  # older turns retire only once their summaries are built
+            turns[-1]["drain"] = drain(float(os.environ.get("GATE_TURN_DRAIN", "600")))
     drained = drain(float(os.environ.get("GATE_DRAIN", "600")))
     agent.close()
 
@@ -497,6 +507,23 @@ def main():
     }
     (out / f"{phase}.json").write_text(json.dumps(receipt, indent=1, ensure_ascii=False))
     db.close()
+    if phase == "cache":
+
+        def kept_and_checked(selection):
+            step = selection.get("step_down") or {}
+            return bool(step.get("kept")) and selection.get("cache_checked") is True
+
+        def merged_step(selection):
+            return bool((selection.get("step_down") or {}).get("shrink"))
+
+        merged = [t["turn"] for t in turns if merged_step(t["selection"] or {})]
+        stable = [t["turn"] for t in turns if kept_and_checked(t["selection"] or {})]
+        declined = [t["turn"] for t in turns if (t["selection"] or {}).get("status") != "selected"]
+        failed = [t["turn"] for t in turns if t["failed"]]
+        print(json.dumps({"cache": {"merged": merged, "stable": stable, "declined": declined}}))
+        refuse(len(turns) == len(prompts) and not failed, f"incomplete run, failed: {failed}")
+        refuse(bool(stable), "no turn reused the kept merged view: resize the pastes")
+        refuse(not declined, f"turns declined: {declined}")
     if phase == "budget":
 
         def smaller(selection):
