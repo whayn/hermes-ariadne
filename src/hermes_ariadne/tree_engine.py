@@ -659,6 +659,14 @@ class TreeAriadneEngine(SessionBoundEngine):
         if shared is not None:
             shared.release()
 
+    def _decline(self, reason, scope, **fields):
+        # The host sends its original request instead, so the next selection extends
+        # nothing Ariadne sent: never compare it with (or pin it to) the earlier one.
+        with self._lock:
+            if self._current(scope):
+                self._last = None
+        return super()._decline(reason, scope, **fields)
+
     def resume_backlog(self, home):
         """Wake already indexed work by profile, without attaching a conversation."""
         if not self._background:

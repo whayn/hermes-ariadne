@@ -21,8 +21,9 @@ Phases, in order::
     cache    – (#85) the same 64k setup with ~80 KB pastes, so even the last two
                exchanges beside the view need merged lines (step 2); waits for the
                builder between turns (``GATE_TURN_DRAIN`` seconds, default 600). It
-               fails unless a later turn reused the chat's kept merged view and was
-               checked to extend the previous request (``cache_checked``).
+               fails unless a later single-request turn reused the chat's kept merged
+               view (kept by an earlier turn) and was checked to extend the previous
+               request (``cache_checked``).
 
 Usage (Hermes interpreter, Hermes source on PYTHONPATH)::
 
@@ -517,7 +518,13 @@ def main():
             return bool((selection.get("step_down") or {}).get("shrink"))
 
         merged = [t["turn"] for t in turns if merged_step(t["selection"] or {})]
-        stable = [t["turn"] for t in turns if kept_and_checked(t["selection"] or {})]
+        # One model call: the turn's only request, so the kept view came from an
+        # earlier turn rather than an earlier request of its own tool loop.
+        stable = [
+            t["turn"]
+            for t in turns
+            if t["api_calls"] == 1 and kept_and_checked(t["selection"] or {})
+        ]
         declined = [t["turn"] for t in turns if (t["selection"] or {}).get("status") != "selected"]
         failed = [t["turn"] for t in turns if t["failed"]]
         print(json.dumps({"cache": {"merged": merged, "stable": stable, "declined": declined}}))

@@ -637,7 +637,10 @@ def test_a_merged_view_stays_cache_stable_across_turns(home, monkeypatch):
         lines = _view_lines(result)
         if previous is not None:
             assert selection["cache_checked"] is True, selection
-            assert lines[: len(previous) - 1] == previous[:-1]  # only a wait run may grow
+            # Every earlier line stays, except a final wait run, which may grow.
+            waiting = "not summarized yet" in previous[-1]
+            kept = previous[:-1] if waiting else previous
+            assert lines[: len(kept)] == kept
         previous = lines
         world.db.rows = [
             r
@@ -1515,6 +1518,24 @@ def test_the_view_stays_within_its_bound_while_ten_thousand_messages_are_unbuilt
     again, _ = world.select(b, "chat-b", "N")  # nothing changed: same view, prefix holds
     assert again is not None and again[2] == result[2]
     assert b.get_status()["selection"]["cache_checked"] is True
+
+
+def test_a_declined_request_is_never_the_one_a_selection_extends(home, monkeypatch):
+    # Review of #88: after a decline the host sent its original request, so the next
+    # selection extends nothing Ariadne sent: cache_checked must not claim it does.
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "AB":
+        world.turn(a, "chat-a", tag)
+    world.build(a)
+    world.ask("chat-a", "C")
+    first, _ = world.select(a, "chat-a", "C")
+    assert first is not None
+    assert world.select(a, "chat-a", "C", 0)[0] is None  # unknown budget: declined
+    assert a.get_status()["selection"]["status"] == "declined"
+    again, _ = world.select(a, "chat-a", "C")
+    assert again is not None and again[2] == first[2]
+    assert a.get_status()["selection"]["cache_checked"] is False
 
 
 def test_the_retirement_count_is_pinned_within_one_tool_loop(home, monkeypatch):

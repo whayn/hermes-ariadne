@@ -57,12 +57,14 @@ Prompt cache: with less verbatim alone (step 1), the view text stays stable from
 turn to turn, as for the normal view. For merged lines (step 2), each chat keeps
 the merged view it last sent, the way UniiChat keeps its views between batches:
 the next request appends new lines to it and changes nothing earlier, so the
-cache holds. When that kept view no longer fits, the same level is rebuilt from
+cache holds. A summary finished in the meantime still changes its line (a "not
+summarized yet" line becomes the summary): a cache miss. When that kept view no longer fits, the same level is rebuilt from
 the stored view (one cache miss). Each request still tries the lightest level
 first, so after a tight turn (say a large tool result) the next turn gets its
 detail back, and once no merging is needed the kept view is dropped. It is kept
 in memory, so a restart also starts it afresh. `cache_checked` in memory status
-shows when a request was checked to extend the previous one.
+shows when a request was checked to extend the previous one; never right after a
+declined request, as the host sent its original request instead.
 
 Tools:
 
