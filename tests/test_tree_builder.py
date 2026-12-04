@@ -1179,7 +1179,7 @@ def test_status_ignores_jobs_launched_after_it_read_the_log(home, log, monkeypat
         found = real_count()
         if not done:
             done.append(True)
-            log.add(long("I"), session="old", origin="import")
+            log.add(long("I"), session="new-import", origin="import")  # a new conversation
             with b._lock:
                 b._inflight[Part(0, 3)] = "import"
         return found
@@ -1191,3 +1191,4 @@ def test_status_ignores_jobs_launched_after_it_read_the_log(home, log, monkeypat
         with b._lock:
             b._inflight.clear()
     assert lanes["import"]["running"] == 0 and lanes["live"]["messages"] == 3
+    assert lanes["import"]["conversations"] == 0 and lanes["import"]["messages"] == 0

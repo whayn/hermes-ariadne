@@ -1111,7 +1111,7 @@ class TreeBuilder:
         def lane(part):
             return "import" if origins[part.stop - 1] else "live"
 
-        conversations = self._store.session_counts()
+        conversations = self._store.session_counts(count)
         totals = lane_totals(origins)
         # One pass over everything; a part past ``count`` (a job launched or a node built
         # after the log was read) is left for the next status.

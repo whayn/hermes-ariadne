@@ -624,12 +624,18 @@ class TreeStore:
 
     # -- summary nodes ---------------------------------------------------------------
 
-    def session_counts(self):
-        """``{origin: number of conversations}`` in the log (read-only)."""
+    def session_counts(self, count):
+        """``{origin: conversations}`` starting before log position ``count`` (read-only)."""
         with self._connect(write=False) as conn:
             if conn is None:
                 return {}
-            return dict(conn.execute("SELECT origin, count(*) FROM sessions GROUP BY origin"))
+            return dict(
+                conn.execute(
+                    "SELECT origin, count(*) FROM sessions WHERE first_position < ? "
+                    "GROUP BY origin",
+                    (count,),
+                )
+            )
 
     def nodes(self):
         """Read-only ``{Part: text}`` snapshot of every built node, one transaction."""
