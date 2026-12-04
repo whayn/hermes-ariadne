@@ -312,8 +312,9 @@ restrictions. Ariadne reads the file itself, so the messages never pass
 through the model's context or output:
 
 - **Validation first.** The path must be absolute and name a regular file
-  (symlinks, directories and FIFOs are refused, `file_refused`), at most 1 GiB,
-  64 MiB per line and 100,000 conversations. Every line is checked before
+  (the file itself must not be a symlink; directories and FIFOs are refused,
+  `file_refused`), at most 1 GiB, 64 MiB per line (so per conversation) and
+  100,000 conversations. A leading UTF-8 byte order mark is accepted. Every line is checked before
   anything is written; one invalid line (bad JSON, duplicate JSON member, unknown
   field, duplicate `key`, a message over 64 KiB, ...) refuses the whole file
   with `invalid_file` and up to 50 `{line, error}` codes, never text.
@@ -323,7 +324,8 @@ through the model's context or output:
 - **Chronological order.** The selected conversations are appended oldest
   first, by their earliest valid ISO timestamp in UTC (a naive time counts as
   UTC). Ties keep file order; conversations without one come last, in file
-  order. Timestamps are stored exactly as given, valid or not.
+  order. Timestamps (strings up to 200 characters) are stored exactly as given,
+  valid ISO or not.
 - **Filters**, applied identically in both modes: `since` and `until` (ISO date
   or date-time, compared with a conversation's earliest timestamp; a
   date-only `until` includes that whole day; undated conversations are left out
@@ -331,13 +333,13 @@ through the model's context or output:
   filtered conversations per reason.
 - **Dry run** writes nothing (no SQLite file is changed or created; an idle
   archive is read as immutable so SQLite creates no `-wal`/`-shm` either) and
-  does not wake the summary builder. Like every Ariadne read, it still upgrades
-  a tree store left by an older plugin version and may create the store's
-  `.tree.lock` file. It returns conversation and message
+  does not wake the summary builder; it reads the tree in one read-only snapshot
+  without the store's lock file and without upgrading an older store. It returns conversation and message
   counts, how many are already archived, the date range, the skipped
   conversations and `estimate` (`leaves`, `leaf_calls`, `internal_calls`,
   `calls`, `request_bytes`) for the current tree. The import returns the same
-  report plus `archived`, `appended` and the estimate of what it appended;
+  report plus `archived`, `appended`, `conversations.imported` (those it wrote
+  anything for) and the estimate of what it appended;
   without concurrent chats both estimates are equal.
 - **Idempotent.** Conversations get the same ids as `ariadne_import` (below),
   so importing the same file again adds nothing. Each line is reread for the
@@ -345,9 +347,9 @@ through the model's context or output:
   with `file_changed` and the number of conversations already imported
   (running it again continues).
 
-Measured on a synthetic 41 MB file (500 conversations, 40,165 messages,
-2-core host, single run): dry run 1.9 s, import 28 s, re-import (nothing new)
-11 s, peak RSS about 30 MB. The summaries those messages need are the long
+Measured with `scripts/bench_import_file.py 500` (a synthetic 41 MB file,
+500 conversations, 40,165 messages; 2-core host with other load, single run): dry run 1.9 s, import 29 s, re-import (nothing new)
+12 s, peak RSS about 30 MB. The summaries those messages need are the long
 part: see [summaries: cost and latency](#summaries-cost-and-latency).
 
 For a few messages, **`ariadne_import`** archives one conversation from the

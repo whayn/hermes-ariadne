@@ -74,7 +74,9 @@ earliest timestamp (undated ones last, in file order).
    `tree_errors`, run the same import again (it is idempotent).
 6. **Write notes** only for facts that should shape future chats, in your own
    concise words, each with `source: {"kind": "import", "conversation":
-   "<conversation id>"}` (ids appear in the memory view and in `skipped`).
+   "<conversation id>"}`. A conversation's id is `import-` followed by the
+   first 24 hex characters of the SHA-256 of its `key` (UTF-8); compute it in
+   your script.
    Search existing notes first (`ariadne_notes` `search`) and `edit` rather
    than duplicate. If sources disagree, keep both facts with their dates.
 7. **Report back**: conversations imported, skipped (restricted, with line

@@ -22,9 +22,11 @@ is re-read for the import and must still hash to what was planned
 import hashlib
 import json
 import os
-import re
+import sqlite3
 import stat
-from datetime import UTC, datetime, timedelta
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 from .conversations import ArchiveReader
 from .importer import (
@@ -39,7 +41,7 @@ from .importer import (
     leaf_sizes,
     message_row,
 )
-from .notes import conversation_fields
+from .notes import StorageRefused, conversation_fields
 from .retrieval import _require_supported_data_use, _UnsupportedDataUse
 
 MAX_FILE_BYTES = 1 << 30
@@ -50,7 +52,6 @@ MAX_REPORTED = 50
 _RESTRICTION_FIELDS = frozenset({"data_use", "display_metadata"})
 CONVERSATION_FIELDS = frozenset({"key", "title", "source", "messages"}) | _RESTRICTION_FIELDS
 MESSAGE_FIELDS = frozenset({"role", "content", "timestamp", "speaker"}) | _RESTRICTION_FIELDS
-_DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 class FileRefused(ValueError):
@@ -106,7 +107,9 @@ def _no_constant(_):
     raise ValueError("non-finite number")
 
 
-def _parse(raw):
+def _parse(raw, *, first=False):
+    if first and raw.startswith(b"\xef\xbb\xbf"):  # a UTF-8 byte order mark
+        raw = raw[3:]
     return json.loads(raw.decode("utf-8"), object_pairs_hook=_pairs, parse_constant=_no_constant)
 
 
@@ -216,7 +219,7 @@ def _scan(fd, seen):
 
 def _line(raw, number, offset, seen):
     try:
-        conv = _parse(raw)
+        conv = _parse(raw, first=offset == 0)
     except (ValueError, RecursionError):
         return "not_json"
     error, key, conv_id = _check(conv, seen)
@@ -258,7 +261,7 @@ def _reread(fd, line):
         raw = handle.readline(MAX_LINE_BYTES + 1)
     if hashlib.sha256(raw).digest() != line.digest:
         return None
-    return _parse(raw)
+    return _parse(raw, first=line.offset == 0)
 
 
 # -- filters -----------------------------------------------------------------------------
@@ -273,9 +276,17 @@ def _bound(value, name, *, end):
     moment = _moment(value)
     if moment is None:
         raise ValueError(f"{name} must be an ISO date or date-time")
-    if end and _DATE_ONLY.fullmatch(value):
+    if end and _date_only(value):
         return moment + timedelta(days=1), False
     return moment, True
+
+
+def _date_only(value):
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
 
 
 def _filters(since, until, min_messages, keys):
@@ -312,11 +323,88 @@ def _filters(since, until, min_messages, keys):
 # -- planning ----------------------------------------------------------------------------
 
 
+@contextmanager
+def _tree_snapshot(home):
+    """One read-only snapshot of the tree log, or None without a store.
+
+    Unlike ``TreeStore`` reads it creates no lock file and never upgrades an older
+    store, so a dry run writes nothing; the admission checks are the same.
+    """
+    from .tree_store import APPLICATION_ID, MIGRATIONS, SCHEMA_VERSION, _admit_archive
+
+    path = Path(home).absolute() / "ariadne" / "tree.sqlite3"
+    _admit_archive(path)
+    if not path.is_file():
+        yield None
+        return
+    conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        identity = conn.execute("PRAGMA application_id").fetchone()[0]
+        if identity != APPLICATION_ID or (version != SCHEMA_VERSION and version not in MIGRATIONS):
+            raise StorageRefused("not an ariadne tree store")
+        conn.execute("BEGIN")
+        yield conn
+    finally:
+        conn.close()
+
+
+def _tree_state(conn):
+    """``(log count, {session_id: tag})`` of the snapshot."""
+    from .tree_store import _text
+
+    if conn is None:
+        return 0, {}
+    count = conn.execute("SELECT coalesce(max(position) + 1, 0) FROM log").fetchone()[0]
+    tags = {_text(s): tag for s, tag in conn.execute("SELECT session_id, tag FROM sessions")}
+    return count, tags
+
+
+def _logged(conn, conv_id):
+    from .tree_store import _bind
+
+    if conn is None:
+        return set()
+    rows = conn.execute("SELECT event_id FROM log WHERE session_id=?", (_bind(conv_id),))
+    return {row[0] for row in rows}
+
+
+def _measure(fd, selected, archive, tree, existing_count, tags):
+    """Archived/new message counts and the new leaves' sizes, in append order."""
+    from .tree_store import log_entry_for
+
+    used = set(tags.values())
+    sizes, messages, archived, whole = [], 0, 0, 0
+    for line in selected:
+        conv = _reread(fd, line)
+        if conv is None:
+            raise FileChanged(0)
+        rows = _rows(conv, line.conv_id)
+        ids = [event_id(row) for row in rows]
+        observed = archive.observed(line.conv_id) & set(ids)
+        messages += len(rows)
+        archived += len(observed)
+        whole += len(observed) == len(set(ids))
+        logged = _logged(tree, line.conv_id)
+        fresh = [(i, r) for i, r in zip(ids, rows) if i not in logged]
+        if not fresh:
+            continue
+        tag = tags.get(line.conv_id)
+        if tag is None:  # tree_store._tag: lengthened by 4 on a collision
+            digest = hashlib.sha256(line.conv_id.encode("utf-8", "surrogatepass")).hexdigest()
+            tag = next(digest[:n] for n in range(8, 65, 4) if digest[:n] not in used)
+            tags[line.conv_id] = tag
+            used.add(tag)
+        start = existing_count + len(sizes)
+        new = [(start + k, log_entry_for(i, r), r) for k, (i, r) in enumerate(fresh)]
+        sizes.extend(leaf_sizes(line.conv_id, new, tag))
+    return sizes, messages, archived, whole
+
+
 def _plan(fd, home, reason, node_bytes):
     """Select, order and measure the conversations; reads storage read-only."""
     from . import profile_tree as pt
     from .tree_builder import estimate
-    from .tree_store import TreeStore, log_entry_for
 
     lines = _scan(fd, set())
     filtered, skipped, restricted, selected = {}, [], 0, []
@@ -332,34 +420,12 @@ def _plan(fd, home, reason, node_bytes):
             selected.append(line)
     selected.sort(key=lambda line: (line.earliest is None, line.earliest or 0, line.number))
 
-    archive, tree = ArchiveReader(home), TreeStore(home)
-    existing_count = tree.count()
-    sessions = tree.sessions()
-    used = {session.tag for session in sessions.values()}
-    sizes, messages, archived, whole = [], 0, 0, 0
-    for line in selected:
-        conv = _reread(fd, line)
-        if conv is None:
-            raise FileChanged(0)
-        rows = _rows(conv, line.conv_id)
-        ids = [event_id(row) for row in rows]
-        observed = archive.observed(line.conv_id) & set(ids)
-        messages += len(rows)
-        archived += len(observed)
-        whole += len(observed) == len(set(ids))
-        logged = tree.positions(line.conv_id, ids)
-        fresh = [(i, r) for i, r in zip(ids, rows) if i not in logged]
-        if not fresh:
-            continue
-        if line.conv_id in sessions:
-            tag = sessions[line.conv_id].tag
-        else:
-            digest = hashlib.sha256(line.conv_id.encode("utf-8", "surrogatepass")).hexdigest()
-            tag = next(digest[:n] for n in range(8, 65, 4) if digest[:n] not in used)
-            used.add(tag)
-        start = existing_count + len(sizes)
-        new = [(start + k, log_entry_for(i, r), r) for k, (i, r) in enumerate(fresh)]
-        sizes.extend(leaf_sizes(line.conv_id, new, tag))
+    archive = ArchiveReader(home)
+    with _tree_snapshot(home) as tree:
+        existing_count, tags = _tree_state(tree)
+        sizes, messages, archived, whole = _measure(
+            fd, selected, archive, tree, existing_count, tags
+        )
     node_bytes = node_bytes or pt.NODE_BYTES
     report = {
         "conversations": {
@@ -416,10 +482,12 @@ def import_file(
             return report
         importer = Importer(home, node_bytes)
         estimate, archived, appended, tree_errors = {}, 0, 0, 0
-        for imported, line in enumerate(selected):
+        imported = 0
+        for line in selected:
             conv = _reread(fd, line)
             if conv is None:
                 raise FileChanged(imported)
+            wrote = False
             messages = conv["messages"]  # empty data_use is admitted and dropped, as inline
             for offset, batch in _batches(messages):
                 first = offset == 0
@@ -431,13 +499,16 @@ def import_file(
                     source=conv.get("source") if first else None,
                 )
                 archived += result["archived"]
+                wrote = wrote or result["archived"] > 0
                 tree = result["tree"]
                 if "error" in tree:
                     tree_errors += 1
                     continue
                 appended += tree["appended"]
+                wrote = wrote or tree["appended"] > 0
                 _add(estimate, tree["estimate"])
-        report["conversations"]["imported"] = len(selected)
+            imported += wrote
+        report["conversations"]["imported"] = imported
         report.update(archived=archived, appended=appended, estimate=estimate or report["estimate"])
         if tree_errors:
             report["tree_errors"] = tree_errors

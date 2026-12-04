@@ -142,13 +142,36 @@ def test_dry_run_on_a_fresh_home_creates_nothing(home, tmp_path):
 
 def test_dry_run_writes_nothing_to_existing_stores(home, tmp_path):
     run(home, write(tmp_path, [conv("old", start="2024-01-01")], "old.jsonl"))
-    TreeStore(home).count()  # the read path's lock file exists before the snapshot
+    (home / "ariadne" / ".tree.lock").unlink()  # not even a lock file is created
     path = write(tmp_path, [conv("old", start="2024-01-01"), conv("new", n=7)])
     before = snapshot(home)
     report = run(home, path, dry_run=True)
     assert snapshot(home) == before
     assert report["conversations"]["already_archived"] == 1
     assert report["messages"] == {"selected": 9, "already_archived": 2, "new": 7}
+
+
+def test_dry_run_does_not_upgrade_an_older_tree_store(home, tmp_path):
+    run(home, write(tmp_path, [conv("old", start="2024-01-01")], "old.jsonl"))
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("PRAGMA user_version=2")  # v2 -> v3 only adds jobs columns again
+    before = snapshot(home)
+    report = run(
+        home, write(tmp_path, [conv("old", start="2024-01-01"), conv("new")]), dry_run=True
+    )
+    assert snapshot(home) == before
+    assert report["messages"] == {"selected": 4, "already_archived": 2, "new": 2}
+    assert report["estimate"]["leaves"] == 2
+
+
+def test_a_partly_archived_conversation_is_not_already_archived(home, tmp_path):
+    run(home, write(tmp_path, [conv("a", n=2)], "first.jsonl"))
+    report = run(home, write(tmp_path, [conv("a", n=3)]), dry_run=True)
+    assert report["conversations"]["already_archived"] == 0
+    assert report["messages"] == {"selected": 3, "already_archived": 2, "new": 1}
+    done = run(home, write(tmp_path, [conv("a", n=3)]))
+    assert done["conversations"]["imported"] == 1
+    assert run(home, write(tmp_path, [conv("a", n=3)]))["conversations"]["imported"] == 0
 
 
 def test_dry_run_report_matches_what_the_import_then_does(home, tmp_path):
@@ -195,11 +218,14 @@ def test_estimate_follows_lengthened_conversation_tags(home, tmp_path):
 
 
 def _filter_lines():
+    mar_end = conv("mar-end", n=4, start="2025-03-31")
+    mar_end["messages"][0]["timestamp"] = "2025-03-31T00:00:00Z"  # exactly a day's start
+    mar_end["messages"][3]["timestamp"] = "2025-03-31T23:59:59Z"
     return [
         conv("jan", n=4, start="2025-01-10"),
         conv("feb", n=1, start="2025-02-10"),
         conv("mar", n=4, start="2025-03-10"),
-        conv("mar-end", n=4, start="2025-03-31"),
+        mar_end,
         conv("undated", n=4),
     ]
 
@@ -214,6 +240,9 @@ def _filter_lines():
         ({"min_messages": 2}, ["jan", "mar", "mar-end", "undated"]),
         ({"keys": ["undated", "feb", "missing"]}, ["feb", "undated"]),
         ({"since": "2025-01-01T00:00:00+00:00", "min_messages": 4}, ["jan", "mar", "mar-end"]),
+        ({"until": "20250310"}, ["jan", "feb", "mar"]),  # compact dates cover the day too
+        ({"until": "2025-03-30"}, ["jan", "feb", "mar"]),  # the next day's start is out
+        ({"since": "2025-03-31T10:00:30Z"}, []),  # the EARLIEST timestamp is compared
     ],
 )
 def test_filters_select_the_same_conversations_in_dry_run_and_import(home, tmp_path, filters, kept):
@@ -356,6 +385,12 @@ def test_an_invalid_line_refuses_the_whole_file_in_both_modes(home, tmp_path, ba
         assert caught.value.errors == [{"line": 3, "error": code}]
         assert caught.value.count == 1
     assert not (home / "ariadne").exists()
+
+
+def test_a_byte_order_mark_is_accepted(home, tmp_path):
+    path = tmp_path / "bom.jsonl"
+    path.write_bytes(b"\xef\xbb\xbf" + json.dumps(conv("a")).encode() + b"\n")
+    assert run(home, path)["archived"] == 2
 
 
 def test_invalid_utf8_is_not_json(home, tmp_path):
