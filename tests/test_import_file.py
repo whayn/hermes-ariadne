@@ -112,15 +112,17 @@ def test_order_uses_the_earliest_valid_timestamp_in_utc_with_stable_ties(home, t
     late_first["messages"][1]["timestamp"] = "2025-03-01T07:00:00Z"  # earliest is not first
     offset = conv("offset", n=1)
     offset["messages"][0]["timestamp"] = "2025-03-01T09:00:00+02:00"  # 07:00Z, ties late-first
+    precise = conv("precise", n=1)  # valid ISO, longer than 64 characters
+    precise["messages"][0]["timestamp"] = "2025-03-01T07:30:00." + "0" * 60 + "+00:00"
     naive = conv("naive", n=1)
     naive["messages"][0]["timestamp"] = "2025-03-01T08:00:00"  # read as UTC
     garbage = conv("garbage", n=1)
     garbage["messages"][0]["timestamp"] = "yesterday"  # kept verbatim, not a date
     date_only = conv("date-only", n=1)
     date_only["messages"][0]["timestamp"] = "2025-03-01"  # midnight
-    lines = [garbage, naive, late_first, offset, date_only]
+    lines = [garbage, naive, late_first, offset, date_only, precise]
     run(home, write(tmp_path, lines))
-    expected = ["date-only", "late-first", "offset", "naive", "garbage"]
+    expected = ["date-only", "late-first", "offset", "precise", "naive", "garbage"]
     assert session_order(home) == [conversation_id(k) for k in expected]
     page = ArchiveReader(home).page(conversation_id("garbage"))
     assert page["messages"][0]["content"] == "garbage message 0"
@@ -433,11 +435,32 @@ def test_a_file_changed_after_planning_stops_the_import(home, tmp_path, monkeypa
     assert session_order(home) == [conversation_id("a")]
 
 
+def test_a_failed_tree_append_stops_so_a_retry_keeps_the_order(home, tmp_path, monkeypatch):
+    lines = [conv("new", start="2025-01-03"), conv("old", start="2025-01-01")]
+    path = write(tmp_path, lines)
+    real, calls = Importer.append_to_tree, []
+
+    def flaky(self, conv_id, rows, **kwargs):
+        calls.append(conv_id)
+        if len(calls) == 1:
+            raise OSError("transient")
+        return real(self, conv_id, rows, **kwargs)
+
+    monkeypatch.setattr(Importer, "append_to_tree", flaky)
+    first = run(home, path)
+    assert first["tree_errors"] == 1 and first["conversations"]["imported"] == 1
+    assert calls == [conversation_id("old")] and TreeStore(home).count() == 0
+    again = run(home, path)
+    assert again["appended"] == 4 and "tree_errors" not in again
+    assert session_order(home) == [conversation_id("old"), conversation_id("new")]
+
+
 # -- the file itself ---------------------------------------------------------------------
 
 
-def test_relative_paths_symlinks_and_special_files_are_refused(home, tmp_path):
+def test_relative_paths_symlinks_and_special_files_are_refused(home, tmp_path, monkeypatch):
     real = write(tmp_path, [conv("a")])
+    monkeypatch.chdir(tmp_path)  # the relative name exists here
     link = tmp_path / "link.jsonl"
     link.symlink_to(real)
     fifo = tmp_path / "fifo.jsonl"
@@ -474,11 +497,18 @@ def test_many_conversations_with_long_ones_keep_exact_order_and_content(home, tm
     assert done["archived"] == total and TreeStore(home).count() == total
     assert done["estimate"] == plan["estimate"]
     assert session_order(home)[0] == conversation_id("big")
-    page = ArchiveReader(home).page(conversation_id("big"), offset=695, limit=10)
-    assert [m["content"][:5] for m in page["messages"]][:5] == [
-        "big m", "big m", "big m", "big m", "big m"
-    ]  # fmt: skip
-    assert [m["chars"] for m in page["messages"][5:]] == [30000] * 5
+    reader = ArchiveReader(home)
+    page = reader.page(conversation_id("big"), offset=695, limit=10)
+    for message in page["messages"]:
+        original = big["messages"][message["position"]]["content"]
+        text, offset = "", 0
+        while True:
+            found = reader.event(conversation_id("big"), message["event_id"], char_offset=offset)
+            text += found["content"]
+            offset += len(found["content"])
+            if not found["has_more"]:
+                break
+        assert text == original
     assert [m["position"] for m in page["messages"]] == list(range(695, 705))
 
 

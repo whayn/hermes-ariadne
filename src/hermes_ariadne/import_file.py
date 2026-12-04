@@ -115,7 +115,7 @@ def _parse(raw, *, first=False):
 
 def _moment(value):
     """A valid ISO date/time as an aware UTC datetime (naive read as UTC), else None."""
-    if not isinstance(value, str) or len(value) > 64:
+    if not isinstance(value, str) or len(value) > 200:  # message_row's limit
         return None
     try:
         moment = datetime.fromisoformat(value)
@@ -481,9 +481,11 @@ def import_file(
         if dry_run:
             return report
         importer = Importer(home, node_bytes)
-        estimate, archived, appended, tree_errors = {}, 0, 0, 0
-        imported = 0
+        estimate = dict.fromkeys(report["estimate"], 0)
+        archived, appended, tree_errors, imported = 0, 0, 0, 0
         for line in selected:
+            if tree_errors:
+                break
             conv = _reread(fd, line)
             if conv is None:
                 raise FileChanged(imported)
@@ -502,14 +504,16 @@ def import_file(
                 wrote = wrote or result["archived"] > 0
                 tree = result["tree"]
                 if "error" in tree:
+                    # Archived, not in the tree: stop so a retry appends this batch
+                    # before anything newer and the tree keeps the file's time order.
                     tree_errors += 1
-                    continue
+                    break
                 appended += tree["appended"]
                 wrote = wrote or tree["appended"] > 0
                 _add(estimate, tree["estimate"])
             imported += wrote
         report["conversations"]["imported"] = imported
-        report.update(archived=archived, appended=appended, estimate=estimate or report["estimate"])
+        report.update(archived=archived, appended=appended, estimate=estimate)
         if tree_errors:
             report["tree_errors"] = tree_errors
         return report

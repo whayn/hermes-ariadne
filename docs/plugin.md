@@ -345,7 +345,9 @@ through the model's context or output:
   so importing the same file again adds nothing. Each line is reread for the
   import and must match the bytes the plan read; otherwise the import stops
   with `file_changed` and the number of conversations already imported
-  (running it again continues).
+  (running it again continues). If appending to the tree fails, the import
+  stops after that batch (already archived) and reports `tree_errors`; running
+  it again appends the rest in order.
 
 Measured with `scripts/bench_import_file.py 500` (a synthetic 41 MB file,
 500 conversations, 40,165 messages; 2-core host with other load, single run): dry run 1.9 s, import 29 s, re-import (nothing new)
