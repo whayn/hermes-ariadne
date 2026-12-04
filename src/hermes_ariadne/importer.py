@@ -43,38 +43,80 @@ def _messages(messages, conv_id, offset):
         raise ValueError("invalid offset")
     rows, total = [], 0
     for index, item in enumerate(messages):
-        if not isinstance(item, dict) or item.get("role") not in ROLES:
-            raise ValueError("each message needs a supported role")
-        try:  # refuse, never strip, machine data-use restrictions (same policy as retrieval)
-            _require_supported_data_use(item)
-        except _UnsupportedDataUse as exc:
-            raise RestrictedEvidence("import message is restricted") from exc
-        content = item.get("content")
-        if not isinstance(content, str):
-            raise ValueError("message content must be text")
-        size = len(content.encode("utf-8", "surrogatepass"))
-        total += size
-        if size > MAX_MESSAGE_BYTES or total > MAX_BATCH_BYTES:
+        row = message_row(item, conv_id, offset + index)
+        total += content_bytes(row)
+        if total > MAX_BATCH_BYTES:
             raise ValueError("import batch is too large")
-        row = {
-            "message_uid": hashlib.sha256(f"{conv_id}:{offset + index}".encode()).hexdigest()[:32],
-            "role": item["role"],
-            "content": content,
-        }
-        for optional in ("timestamp", "speaker"):
-            value = item.get(optional)
-            if value is not None:
-                if not isinstance(value, str) or len(value) > 200:
-                    raise ValueError(f"invalid {optional}")
-                row[optional] = value
         rows.append(row)
     return rows
+
+
+def content_bytes(row):
+    return len(row["content"].encode("utf-8", "surrogatepass"))
+
+
+def message_row(item, conv_id, position):
+    """The archived row of one imported message at ``position`` (shared by file imports)."""
+    if not isinstance(item, dict) or item.get("role") not in ROLES:
+        raise ValueError("each message needs a supported role")
+    try:  # refuse, never strip, machine data-use restrictions (same policy as retrieval)
+        _require_supported_data_use(item)
+    except _UnsupportedDataUse as exc:
+        raise RestrictedEvidence("import message is restricted") from exc
+    content = item.get("content")
+    if not isinstance(content, str):
+        raise ValueError("message content must be text")
+    if len(content.encode("utf-8", "surrogatepass")) > MAX_MESSAGE_BYTES:
+        raise ValueError("import batch is too large")
+    row = {
+        "message_uid": hashlib.sha256(f"{conv_id}:{position}".encode()).hexdigest()[:32],
+        "role": item["role"],
+        "content": content,
+    }
+    for optional in ("timestamp", "speaker"):
+        value = item.get(optional)
+        if value is not None:
+            if not isinstance(value, str) or len(value) > 200:
+                raise ValueError(f"invalid {optional}")
+            row[optional] = value
+    return row
 
 
 def _source_text(source):
     if source is None:
         return None
     return json.dumps(source, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def event_id(row):
+    """The archive identity of one row (``EventStore.ingest`` derives the same)."""
+    return hashlib.sha256(canonical_json(row)).hexdigest()
+
+
+def leaf_sizes(conv_id, new, tag):
+    """Leaf source bytes of ``new`` ``(position, log entry, row)`` items of one conversation."""
+    from . import profile_tree as pt
+    from .tree import utf8_size
+
+    return [
+        utf8_size(
+            pt.leaf_source(
+                pt.LogEntry(
+                    position=p,
+                    session_id=conv_id,
+                    event_id=e["event_id"],
+                    message_uid=e["message_uid"],
+                    role=e["role"],
+                    date=pt.iso_or_none(e["date"]),
+                    origin="import",
+                    restricted=e["restricted"],
+                ),
+                r,
+                tag,
+            )
+        )
+        for p, e, r in new
+    ]
 
 
 class Importer:
@@ -85,38 +127,19 @@ class Importer:
     def append_to_tree(self, conv_id, rows, *, title=None, source=None):
         """Append archived import rows to the profile log; returns appended + estimate."""
         from . import profile_tree as pt
-        from .tree import utf8_size
         from .tree_builder import estimate
         from .tree_store import TreeStore, log_entry_for
 
         node_bytes = self.node_bytes or pt.NODE_BYTES
         store = TreeStore(self.home)
         before = store.count()
-        entries = [log_entry_for(hashlib.sha256(canonical_json(r)).hexdigest(), r) for r in rows]
+        entries = [log_entry_for(event_id(r), r) for r in rows]
         positions = store.append(
             conv_id, entries, origin="import", title=title, source=_source_text(source)
         )
         new = [(p, e, r) for p, e, r in zip(positions, entries, rows) if p >= before]
         tag = store.sessions()[conv_id].tag
-        sizes = [
-            utf8_size(
-                pt.leaf_source(
-                    pt.LogEntry(
-                        position=p,
-                        session_id=conv_id,
-                        event_id=e["event_id"],
-                        message_uid=e["message_uid"],
-                        role=e["role"],
-                        date=pt.iso_or_none(e["date"]),
-                        origin="import",
-                        restricted=e["restricted"],
-                    ),
-                    r,
-                    tag,
-                )
-            )
-            for p, e, r in new
-        ]
+        sizes = leaf_sizes(conv_id, new, tag)
         existing = min((p for p, _, _ in new), default=before)
         return {
             "appended": len(new),

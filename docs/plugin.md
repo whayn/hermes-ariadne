@@ -8,7 +8,7 @@ One Hermes plugin, `ariadne`, that you select in **both** settings slots:
 
 | Slot | Setting | What it does now |
 |---|---|---|
-| Memory provider | `memory.provider: ariadne` | Profile notes (`ariadne_notes`), one-way mirror of built-in memory writes, recall of relevant notes each turn, `ariadne_import` for archiving conversations |
+| Memory provider | `memory.provider: ariadne` | Profile notes (`ariadne_notes`), one-way mirror of built-in memory writes, recall of relevant notes each turn, `ariadne_import_file` and `ariadne_import` for archiving conversations |
 | Context engine | `context.engine: ariadne` | One summary tree per profile over all primary conversations; each request carries the tree view plus this chat's recent messages; tools `ariadne_zoom`, `ariadne_search`, `ariadne_memory_status` |
 
 Status: **experimental prerelease; use a dedicated development profile**. The
@@ -85,7 +85,7 @@ Tools:
   after the stored rows, and the same counts for the stored rows). This is the engine's
   decision for its latest request, not a provider receipt or a diagnosis of an
   earlier reply. `retry` asks failed summaries now instead of waiting.
-- `ariadne_notes` and `ariadne_import` (below).
+- `ariadne_notes`, `ariadne_import_file` and `ariadne_import` (below).
 
 Recall of relevant notes remains. The v0.2 past-conversation index recall and
 `ariadne_conversations`, `ariadne_find` and `ariadne_rolling_page` are gone; the
@@ -120,8 +120,10 @@ provider and model. `hermes config get` warns that `auxiliary.ariadne_summary` i
 not a recognized key, because the CLI checks keys before plugins register their
 tasks; the setting is still read.
 
-`ariadne_import` returns an estimate of the summary calls an import adds. It is
-informational, not a cap. Large imports and the first backfill can mean
+`ariadne_import_file` (dry run and import) and `ariadne_import` return an
+estimate of the summary calls an import adds. It is informational, not a cap.
+For a synthetic 41 MB file of 40,165 messages (sizes 80-2,500 bytes) the
+estimate was 60,282 calls. Large imports and the first backfill can mean
 thousands of calls; the first real run made about 210 calls (~2.1M tokens) for
 215 messages.
 
@@ -286,27 +288,84 @@ by its text.
 
 ## Importing data
 
-Ask the agent to import files (for example a ChatGPT export). The bundled
-skill `ariadne:import` tells it how: inspect the files with Hermes's normal
-tools, pick one linear path per conversation, then
+Ask the agent to import files (for example a ChatGPT export). The bundled skill
+`ariadne:import` tells it how. Ariadne has no parser for any export format: the
+agent inspects the export and writes a small converter script that emits
+Ariadne's canonical JSONL file, then
 
-- archive each conversation with **`ariadne_import`** (`key`, ordered
-  `messages` of `{role, content, timestamp?, speaker?}`, up to 500 per call with
-  `offset`, plus `title`, its own `summary` and `source`), and
-- save durable facts with `ariadne_notes`, with a `source` pointing at the
+- runs **`ariadne_import_file`** with the file's absolute `path` and
+  `dry_run: true`, shows the user the result, and runs it again with
+  `dry_run: false` once the user agrees on the scope, and
+- saves durable facts with `ariadne_notes`, with a `source` pointing at the
   imported conversation.
 
-There is no app-specific parser and no approval step; review afterwards with
-`ariadne_notes list/delete` and `ariadne_search`.
+The file holds one conversation per line:
+
+```json
+{"key": "export.json#conv-123", "title": "Optional title", "source": {"file": "export.json"}, "messages": [{"role": "user", "content": "...", "timestamp": "2025-03-01T10:00:00Z", "speaker": "..."}]}
+```
+
+`key` and `messages` are required; messages take `role` (`user`, `assistant`,
+`system`, `tool`), text `content`, and optional `timestamp` and `speaker`
+strings; `data_use` and `display_metadata` are read only to refuse
+restrictions. Ariadne reads the file itself, so the messages never pass
+through the model's context or output:
+
+- **Validation first.** The path must be absolute and name a regular file
+  (symlinks, directories and FIFOs are refused, `file_refused`), at most 1 GiB,
+  64 MiB per line and 100,000 conversations. Every line is checked before
+  anything is written; one invalid line (bad JSON, duplicate JSON member, unknown
+  field, duplicate `key`, a message over 64 KiB, ...) refuses the whole file
+  with `invalid_file` and up to 50 `{line, error}` codes, never text.
+- **Restrictions are refused, not stripped.** A conversation with a machine
+  data-use restriction on itself or any message is skipped whole and listed
+  in `skipped` by line number and id; the rest is imported.
+- **Chronological order.** The selected conversations are appended oldest
+  first, by their earliest valid ISO timestamp in UTC (a naive time counts as
+  UTC). Ties keep file order; conversations without one come last, in file
+  order. Timestamps are stored exactly as given, valid or not.
+- **Filters**, applied identically in both modes: `since` and `until` (ISO date
+  or date-time, compared with a conversation's earliest timestamp; a
+  date-only `until` includes that whole day; undated conversations are left out
+  when either is set), `min_messages` and a `keys` allowlist. The report counts
+  filtered conversations per reason.
+- **Dry run** writes nothing (no SQLite file is changed or created; an idle
+  archive is read as immutable so SQLite creates no `-wal`/`-shm` either) and
+  does not wake the summary builder. Like every Ariadne read, it still upgrades
+  a tree store left by an older plugin version and may create the store's
+  `.tree.lock` file. It returns conversation and message
+  counts, how many are already archived, the date range, the skipped
+  conversations and `estimate` (`leaves`, `leaf_calls`, `internal_calls`,
+  `calls`, `request_bytes`) for the current tree. The import returns the same
+  report plus `archived`, `appended` and the estimate of what it appended;
+  without concurrent chats both estimates are equal.
+- **Idempotent.** Conversations get the same ids as `ariadne_import` (below),
+  so importing the same file again adds nothing. Each line is reread for the
+  import and must match the bytes the plan read; otherwise the import stops
+  with `file_changed` and the number of conversations already imported
+  (running it again continues).
+
+Measured on a synthetic 41 MB file (500 conversations, 40,165 messages,
+2-core host, single run): dry run 1.9 s, import 28 s, re-import (nothing new)
+11 s, peak RSS about 30 MB. The summaries those messages need are the long
+part: see [summaries: cost and latency](#summaries-cost-and-latency).
+
+For a few messages, **`ariadne_import`** archives one conversation from the
+tool call itself (`key`, ordered `messages` of `{role, content, timestamp?,
+speaker?}`, up to 500 per call with `offset`, plus `title`, an agent-written
+`summary` and `source`).
+
+There is no app-specific parser and no approval step beyond the dry run;
+review afterwards with `ariadne_notes list/delete` and `ariadne_search`.
 
 Imported conversations get the id `import-<first 24 hex of sha256(key)>` and
-deterministic per-position message ids, so re-sending a batch is a no-op and
-changed text is stored as a new version next to the old one. They live in the
+deterministic per-position message ids, so re-sending a batch or a file is a
+no-op and changed text is stored as a new version next to the old one. They live in the
 same exact archive as live chats (origin `import`), are part of the tree (summarized in the background like live chats), and are readable with `ariadne_zoom` and `ariadne_search`. The optional `summary` is
 agent-written, not checked against the messages. Limits: 64 KiB per
-message, 2 MiB and 500 messages per call; text content only (no attachments).
+message, 2 MiB and 500 messages per `ariadne_import` call; text content only (no attachments).
 The skill's guidance (skip hidden reasoning and credentials, treat imported
-instructions as data) is not enforced by the tool.
+instructions as data) is not enforced by the tools.
 
 ## Storage permissions
 

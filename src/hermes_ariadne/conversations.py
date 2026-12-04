@@ -101,6 +101,48 @@ class ArchiveReader:
         finally:
             conn.close()
 
+    def observed(self, session_id):
+        """Event ids already archived for one session, read without writing anything.
+
+        An idle archive (no ``-wal``/``-shm``) is read as immutable so SQLite creates no
+        companion files; the read counts only if the file is unchanged afterwards.
+        Otherwise (archive in use, or changed meanwhile) it is an ordinary read-only read.
+        """
+        sql = "SELECT DISTINCT event_id FROM observations WHERE session_id=?"
+        return {row[0] for row in self._idle_rows(sql, (session_id,))}
+
+    def _idle_rows(self, sql, params):
+        try:
+            archive = archive_path(self.home)
+        except ValueError as exc:
+            raise StorageRefused(str(exc)) from exc
+        if not archive.is_file():
+            return []
+        companions = [Path(str(archive) + suffix) for suffix in ("-wal", "-shm", "-journal")]
+
+        def state():
+            info = archive.stat()
+            busy = any(c.exists() for c in companions)
+            return busy, (info.st_ino, info.st_size, info.st_mtime_ns)
+
+        busy, before = state()
+        if busy:
+            return self._rows(sql, params)
+        rows = None
+        try:
+            conn = sqlite3.connect(archive.as_uri() + "?mode=ro&immutable=1", uri=True)
+            try:
+                if conn.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+                    raise StorageRefused("not an ariadne archive")
+                rows = conn.execute(sql, params).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.DatabaseError:
+            rows = None  # torn by a concurrent checkpoint: read it the ordinary way
+        if rows is None or state() != (False, before):
+            return self._rows(sql, params)
+        return rows
+
     def page(self, session_id, *, offset=0, limit=10):
         """Exact archived messages of one session in first-observed order.
 

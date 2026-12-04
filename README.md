@@ -49,8 +49,9 @@ Summaries are model calls. By default they use your chat model, through Hermes's
 auxiliary task `ariadne_summary`; you can pin another model there. In the real
 runs (Mistral `mistral-large-4`), it took about one call and 10k tokens per
 archived message, at 60-120 s per call and about four calls a minute, so a large
-import or first backfill takes hours and costs accordingly. `ariadne_import`
-reports an estimate of the calls each batch adds. A failed call may still be
+import or first backfill takes hours and costs accordingly. Importing a chat
+export starts with a dry run that writes nothing and reports the number of calls
+the import adds. A failed call may still be
 billed, and a summary that keeps failing is retried hourly. Lifetime caps
 (`max_jobs`, `max_total_request_bytes`) exist but are off by default. Details:
 [summaries: cost and latency](docs/plugin.md#summaries-cost-and-latency).
