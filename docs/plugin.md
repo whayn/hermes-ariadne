@@ -77,7 +77,11 @@ Tools:
   cover the tree as of the first search; start without a cursor to see messages
   added to the tree since then.
 - `ariadne_memory_status`: summary progress and summaries waiting to retry, plus the
-  latest selection attempt in this chat. `selection.status` is `selected`,
+  latest selection attempt in this chat. `lanes` splits progress into `live` and
+  `import`: `conversations`, `messages`, `summaries` (lines of the tree in that
+  lane, a line spanning both belongs to the lane of its last message), `built`,
+  `waiting`, `running`, `retrying`, `paused_for` and `up_to_date`. Counts only,
+  no text, titles or paths. `selection.status` is `selected`,
   `declined`, or `not_evaluated`. A decline includes a reason and, for request
   shape errors, a `shape_check` label without message text (for `message_identity`,
   a message that is not its stored row or a repeated uid, also an `identity`
@@ -356,8 +360,7 @@ part: see [summaries: cost and latency](#summaries-cost-and-latency).
 
 For a few messages, **`ariadne_import`** archives one conversation from the
 tool call itself (`key`, ordered `messages` of `{role, content, timestamp?,
-speaker?}`, up to 500 per call with `offset`, plus `title`, an agent-written
-`summary` and `source`).
+speaker?}`, up to 500 per call with `offset`, plus `title` and `source`).
 
 There is no app-specific parser and no approval step beyond the dry run;
 review afterwards with `ariadne_notes list/delete` and `ariadne_search`.
@@ -365,8 +368,10 @@ review afterwards with `ariadne_notes list/delete` and `ariadne_search`.
 Imported conversations get the id `import-<first 24 hex of sha256(key)>` and
 deterministic per-position message ids, so re-sending a batch or a file is a
 no-op and changed text is stored as a new version next to the old one. They live in the
-same exact archive as live chats (origin `import`), are part of the tree (summarized in the background like live chats), and are readable with `ariadne_zoom` and `ariadne_search`. The optional `summary` is
-agent-written, not checked against the messages. Limits: 64 KiB per
+same exact archive as live chats (origin `import`), are part of the tree (summarized in the background like live chats), and are readable with `ariadne_zoom` and `ariadne_search`. `ariadne_import` still
+accepts a `summary` argument from older callers; it is stored only in the v0.2
+conversation index, which the tree does not read, and the skill no longer asks
+for one. Limits: 64 KiB per
 message, 2 MiB and 500 messages per `ariadne_import` call; text content only (no attachments).
 The skill's guidance (skip hidden reasoning and credentials, treat imported
 instructions as data) is not enforced by the tools.

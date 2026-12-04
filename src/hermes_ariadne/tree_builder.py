@@ -1075,6 +1075,7 @@ class TreeBuilder:
         blocked = {p for p, job in jobs.items() if job.state in BLOCKING_STATES} | running
         states = [job.state for job in jobs.values()]
         now = self._clock()
+        lanes = self._lane_status(count, nodes, jobs, running, now)
         waits = [
             max(0, math.ceil((job.retry_at if job.retry_at is not None else now) - now))
             for job in jobs.values()
@@ -1098,7 +1099,58 @@ class TreeBuilder:
             "last_error": self._last_error,
             "calls": calls,
             "usage": usage,
+            "lanes": lanes,
         }
+
+    def _lane_status(self, count, nodes, jobs, running, now) -> dict:
+        """Per-lane counts (live, import): conversations, messages and summaries."""
+        with self._plan_lock:  # _plan extends the same origin cache
+            self._sync_origins(count)
+            origins = bytes(self._origins[:count])
+
+        def lane(part):
+            return "import" if origins[part.stop - 1] else "live"
+
+        conversations = self._store.session_counts()
+        totals = lane_totals(origins)
+        result = {}
+        for name in LANES:
+            built = sum(1 for part in nodes if part.stop <= count and lane(part) == name)
+            summaries = totals[name]["summaries"]
+            pause = math.ceil(self._pause_until[name] - now)
+            result[name] = {
+                "conversations": conversations.get(name, 0),
+                "messages": totals[name]["messages"],
+                "summaries": summaries,
+                "built": built,
+                "waiting": summaries - built,
+                "running": sum(1 for part in running if lane(part) == name),
+                "retrying": sum(
+                    1 for p, job in jobs.items() if job.state == "uncertain" and lane(p) == name
+                ),
+                "paused_for": pause if pause > 0 else None,
+                "up_to_date": built == summaries,
+            }
+        return result
+
+
+def lane_totals(origins: bytes) -> dict:
+    """Messages and tree nodes per lane for a log whose position ``i`` is an import when
+    ``origins[i]`` is 1. A node belongs to the lane of its LAST message, as the builder
+    schedules it; every node of the tree is counted once (``2n - popcount(n)``)."""
+    count = len(origins)
+    imported = origins.count(1)
+    nodes_import, nodes_all, level = 0, 0, 0
+    while (1 << level) <= count:
+        width = 1 << level
+        complete = count >> level
+        nodes_all += complete
+        nodes_import += origins[width - 1 : complete * width : width].count(1)
+        level += 1
+    return {
+        "live": {"messages": count - imported, "summaries": nodes_all - nodes_import},
+        "import": {"messages": imported, "summaries": nodes_import},
+    }
 
 
 def _discard_owner(owner: str) -> None:

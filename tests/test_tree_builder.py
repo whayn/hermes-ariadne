@@ -16,7 +16,7 @@ from hermes_ariadne import profile_tree as pt
 from hermes_ariadne import tree_builder
 from hermes_ariadne.store import EventStore, canonical_json
 from hermes_ariadne.tree import Part
-from hermes_ariadne.tree_builder import TASK, TreeBuilder, TreeSettings, estimate
+from hermes_ariadne.tree_builder import TASK, TreeBuilder, TreeSettings, estimate, lane_totals
 from hermes_ariadne.tree_store import TreeStore
 
 DATE = "2026-01-02T03:04:05Z"
@@ -1071,3 +1071,60 @@ def test_unavailable_prefix_does_not_stall_the_fit_sweep(home, log):
         if Part(0, short) in log.store.nodes():
             break
     assert Part(0, short) in log.store.nodes()
+
+
+# -- per-lane progress (#93) ---------------------------------------------------------------
+
+
+def _brute_lanes(origins):
+    count, totals = len(origins), {"live": [0, 0], "import": [0, 0]}
+    for flag in origins:
+        totals["import" if flag else "live"][0] += 1
+    level = 0
+    while (1 << level) <= count:
+        for index in range(count >> level):
+            last = ((index + 1) << level) - 1
+            totals["import" if origins[last] else "live"][1] += 1
+        level += 1
+    return {lane: {"messages": m, "summaries": s} for lane, (m, s) in totals.items()}
+
+
+def test_lane_totals_assign_each_node_to_the_lane_of_its_last_message():
+    import random
+
+    rng = random.Random(93)
+    for count in [*range(0, 70), 1000, 1023, 1024, 1025]:
+        origins = bytes(rng.choice((0, 1)) for _ in range(count))
+        found = lane_totals(origins)
+        assert found == _brute_lanes(origins), count
+        total = sum(lane["summaries"] for lane in found.values())
+        assert total == 2 * count - count.bit_count()  # every node of the tree, once
+
+
+def test_status_splits_progress_by_lane(home, log):
+    for i in range(3):
+        log.add(long(f"I{i}"), session="old-a", origin="import")
+    log.add(long("J"), session="old-b", origin="import")
+    for i in range(2):
+        log.add(long(f"l{i}"), session="live-a")
+
+    def script(n, messages, kwargs):
+        user = messages[1]["content"]
+        return RuntimeError("down") if re.search(r"I[0-9]I|JJJ", user) else f"summary {n}"
+
+    b = builder(home, FakeLlm(script), retry_base=3600)
+    lanes = b.status()["lanes"]
+    assert lanes["live"] == {
+        "conversations": 1, "messages": 2, "summaries": 3, "built": 0, "waiting": 3,
+        "running": 0, "retrying": 0, "paused_for": None, "up_to_date": False,
+    }  # fmt: skip
+    assert lanes["import"]["conversations"] == 2 and lanes["import"]["messages"] == 4
+    assert lanes["import"]["summaries"] == 2 * 6 - 2 - 3  # 10 nodes over 6 leaves, minus live's 3
+    drain(b)
+    lanes = b.status()["lanes"]
+    assert lanes["live"]["built"] == 3 and lanes["live"]["up_to_date"] is True
+    assert lanes["live"]["retrying"] == 0 and lanes["live"]["waiting"] == 0
+    imported = lanes["import"]
+    assert imported["built"] == 0 and imported["waiting"] == imported["summaries"] == 7
+    assert imported["retrying"] >= 1 and imported["up_to_date"] is False
+    assert imported["paused_for"] is not None and imported["paused_for"] > 0
