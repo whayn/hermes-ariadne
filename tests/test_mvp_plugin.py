@@ -224,11 +224,13 @@ def test_each_setting_is_its_own_labelled_field():
         assert spec["default"] == defaults[key], key
         assert spec["label"] and spec["label"] != key, key
         assert spec["description"], key
+    labels = [spec["label"] for spec in schema.values()]
+    assert len(set(labels)) == len(labels)  # each field can be told apart
 
 
 def test_hermes_shows_the_saved_value_of_each_field(monkeypatch):
     import hermes_cli.config
-    from hermes_cli.plugins_settings.fields import plugin_settings_fields
+    from hermes_cli.plugins_settings import plugin_settings_fields  # a package since 0.23.5
 
     config = {"plugins": {"entries": {"ariadne": {"settings": {"jobs": 16}}}}}
     monkeypatch.setattr(hermes_cli.config, "load_config_readonly", lambda: config)

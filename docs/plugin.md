@@ -164,7 +164,10 @@ from the command line:
 hermes config set plugins.entries.ariadne.settings.jobs 16
 ```
 
-Unknown keys or out-of-range values refuse registration, naming the setting.
+Out-of-range values refuse registration, naming the setting. An empty (null)
+setting uses its default. A misspelled flat key is not seen (Hermes hands the
+plugin only the keys it asks for), so it is ignored; unknown keys inside a v0.3
+`tree:` block still refuse registration.
 A v0.3 `tree:` block (`plugins.entries.ariadne.settings.tree.<key>`) still
 works, and a flat setting wins over the same key in it. The settings screen
 shows only the flat settings, so a value set in the old block appears there as
