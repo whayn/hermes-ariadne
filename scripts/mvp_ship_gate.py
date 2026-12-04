@@ -16,7 +16,7 @@ Phases, in order::
                the agent to save a built-in memory entry (mirror check)
     budget   – (#70 phase 4) a long chat of pasted logs that outgrows a small request
                budget; run it with ``model.context_length`` at Hermes's 64k floor and a
-               large ``tree.tail_bytes``. It fails unless some turn stepped down and
+               large ``tail_bytes``. It fails unless some turn stepped down and
                none declined. The last turn asks for a fact from the first.
     cache    – (#85) the same 64k setup with ~80 KB pastes, so even the last two
                exchanges beside the view need merged lines (step 2); waits for the

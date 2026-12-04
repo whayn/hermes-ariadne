@@ -13,7 +13,8 @@ The engine needs Hermes's LLM facade for summaries, so it is registered only
 when that facade is present. Import and construction perform no I/O.
 
 The ``ariadne`` engine is the profile memory-tree engine (``tree_engine``, issue
-#54), configured by the plugin's ``tree`` settings; summary calls run under the
+#54), configured by one plugin setting per limit (a v0.3 ``tree`` block still
+works, see ``_tree_config``); summary calls run under the
 plugin-owned auxiliary task ``ariadne_summary``. A ``rolling`` block left in the
 config by v0.2.x/v0.3.0 is ignored (#70): the rolling engine no longer exists.
 """
@@ -40,6 +41,31 @@ def _register_skill(ctx):
         pass
 
 
+def _tree_config(ctx):
+    """The tree settings mapping: one plugin setting per limit (#89), over a legacy
+    ``tree`` block (v0.3 configs), which still works; a flat setting wins. None when
+    neither is set, so every default applies."""
+    import logging
+    from collections.abc import Mapping
+    from dataclasses import fields
+
+    from .tree_builder import TreeSettings
+
+    legacy = ctx.get_config("tree", None)
+    if legacy is not None and not isinstance(legacy, Mapping):
+        raise ValueError("tree settings must be a mapping")
+    config = dict(legacy or {})
+    for spec in fields(TreeSettings):
+        value = ctx.get_config(spec.name, None)
+        if value is not None:
+            config[spec.name] = value
+    if legacy is not None:
+        logging.getLogger(__name__).info(
+            "ariadne: the legacy 'tree' settings block is in use; see docs/plugin.md"
+        )
+    return config if legacy is not None or config else None
+
+
 def register(ctx):
     from .memory_provider import AriadneMemoryProvider
 
@@ -51,7 +77,7 @@ def register(ctx):
     from .tree_builder import TreeSettings, register_summary_task
     from .tree_engine import TreeAriadneEngine
 
-    tree = TreeSettings.from_config(ctx.get_config("tree", None))
+    tree = TreeSettings.from_config(_tree_config(ctx))
     register_task = getattr(ctx, "register_auxiliary_task", None)
     if callable(register_task):
         register_summary_task(ctx)

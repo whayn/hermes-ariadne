@@ -70,6 +70,9 @@ To pin a release, add `--ref <full commit SHA>` from the
 [plugin guide](docs/plugin.md) covers settings, storage, importing, upgrading
 from v0.2.x, and the real-model test results.
 
+Each setting (summary calls at once, history view size, and so on) has its own
+labelled field in Hermes's plugin settings, or in `hermes plugins config ariadne`.
+
 ## Status
 
 Tested with one provider (Mistral) on a small archive, on Hermes 0.23. Other
