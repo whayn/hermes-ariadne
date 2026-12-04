@@ -73,7 +73,9 @@ earliest timestamp (undated ones last, in file order).
    then. `ariadne_memory_status` `lanes.import` reports progress (imported
    conversations, `built` of `summaries`, `retrying`) separately from
    `lanes.live`; tell the user e.g. "42 imported chats: 180/640 summaries
-   built, 0 retrying; live chats up to date". If the result has
+   built, 0 retrying; live chats up to date". Live chats count as up to date
+   for the user when `lanes.live.messages_built` equals `lanes.live.messages`
+   (some live merges wait for the import to finish). If the result has
    `tree_errors`, run the same import again (it is idempotent).
 6. **Write notes** only for facts that should shape future chats, in your own
    concise words, each with `source: {"kind": "import", "conversation":

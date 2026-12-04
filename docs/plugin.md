@@ -78,10 +78,14 @@ Tools:
   added to the tree since then.
 - `ariadne_memory_status`: summary progress and summaries waiting to retry, plus the
   latest selection attempt in this chat. `lanes` splits progress into `live` and
-  `import`: `conversations`, `messages`, `summaries` (lines of the tree in that
-  lane, a line spanning both belongs to the lane of its last message), `built`,
-  `waiting`, `running`, `retrying`, `paused_for` and `up_to_date`. Counts only,
-  no text, titles or paths. `selection.status` is `selected`,
+  `import`: `conversations`, `messages`, `messages_built` (messages with their
+  own line), `summaries` (lines of the tree in that lane; a line spanning both
+  belongs to the lane of its last message, as the builder schedules it),
+  `built`, `waiting`, `running`, `retrying`, `paused_for` and `up_to_date`.
+  A live line that spans imported messages waits for their lines, so during a
+  long or failing import `live.up_to_date` can be false while every live
+  message is built (`messages_built` equals `messages`). Counts only, no text,
+  titles or paths. `selection.status` is `selected`,
   `declined`, or `not_evaluated`. A decline includes a reason and, for request
   shape errors, a `shape_check` label without message text (for `message_identity`,
   a message that is not its stored row or a repeated uid, also an `identity`

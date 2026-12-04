@@ -1113,21 +1113,36 @@ class TreeBuilder:
 
         conversations = self._store.session_counts()
         totals = lane_totals(origins)
+        # One pass over everything; a part past ``count`` (a job launched or a node built
+        # after the log was read) is left for the next status.
+        tally = {
+            name: dict.fromkeys(("built", "leaves", "running", "retrying"), 0) for name in LANES
+        }
+        for part in nodes:
+            if part.stop <= count:
+                counts = tally[lane(part)]
+                counts["built"] += 1
+                counts["leaves"] += part.level == 0
+        for part in running:
+            if part.stop <= count:
+                tally[lane(part)]["running"] += 1
+        for part, job in jobs.items():
+            if job.state == "uncertain" and part.stop <= count:
+                tally[lane(part)]["retrying"] += 1
         result = {}
         for name in LANES:
-            built = sum(1 for part in nodes if part.stop <= count and lane(part) == name)
+            built = tally[name]["built"]
             summaries = totals[name]["summaries"]
             pause = math.ceil(self._pause_until[name] - now)
             result[name] = {
                 "conversations": conversations.get(name, 0),
                 "messages": totals[name]["messages"],
+                "messages_built": tally[name]["leaves"],
                 "summaries": summaries,
                 "built": built,
                 "waiting": summaries - built,
-                "running": sum(1 for part in running if lane(part) == name),
-                "retrying": sum(
-                    1 for p, job in jobs.items() if job.state == "uncertain" and lane(p) == name
-                ),
+                "running": tally[name]["running"],
+                "retrying": tally[name]["retrying"],
                 "paused_for": pause if pause > 0 else None,
                 "up_to_date": built == summaries,
             }
