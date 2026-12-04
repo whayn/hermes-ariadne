@@ -156,14 +156,24 @@ written by this version cannot be opened by v0.3.0 (no downgrade).
 
 ### Settings
 
-Settings live under `plugins.entries.ariadne.settings.tree` (defaults from
-`plugin.yaml`; unknown keys or out-of-range values refuse registration):
+Each limit is its own plugin setting, with a label and description, in the
+Hermes settings screen (desktop Plugins, or `hermes plugins config ariadne`), or
+from the command line:
 
 ```bash
-hermes config set plugins.entries.ariadne.settings.tree.tail_bytes 2048
+hermes config set plugins.entries.ariadne.settings.jobs 16
 ```
 
-(Verified working on Hermes 0.23.3.)
+Unknown keys or out-of-range values refuse registration, naming the setting.
+A v0.3 `tree:` block (`plugins.entries.ariadne.settings.tree.<key>`) still
+works, and a flat setting wins over the same key in it. The settings screen
+shows only the flat settings, so a value set in the old block appears there as
+its default. To move, set each key flat and delete the block:
+
+```bash
+hermes config set plugins.entries.ariadne.settings.tail_bytes 2048
+hermes config unset plugins.entries.ariadne.settings.tree
+```
 
 | Key | Default | Meaning |
 |---|---|---|

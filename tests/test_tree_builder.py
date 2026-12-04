@@ -191,14 +191,13 @@ def test_plugin_yaml_schema_matches_settings_defaults():
     from pathlib import Path
 
     text = (Path(tree_builder.__file__).parents[2] / "plugin.yaml").read_text()
-    block = text.split("\n  tree:\n", 1)[1]  # the manifest has no YAML parser in CI
-    defaults = block.split("    default:\n", 1)[1]
-    found = {}
-    for line in defaults.splitlines():
-        match = re.fullmatch(r"      (\w+): (\d+)", line)
-        if not match:
-            break
-        found[match[1]] = int(match[2])
+    block = text.split("\nconfig_schema:\n", 1)[1]  # the manifest has no YAML parser in CI
+    found, key = {}, None
+    for line in block.splitlines():
+        if re.fullmatch(r"  (\w+):", line):
+            key = line.strip()[:-1]
+        elif match := re.fullmatch(r"    default: (\d+)", line):
+            found[key] = int(match[1])
     assert found == asdict(TreeSettings())
 
 

@@ -200,6 +200,60 @@ def test_engine_is_the_tree_engine_and_registers_the_summary_task():
     assert names == ["ariadne_zoom", "ariadne_search", "ariadne_memory_status"]
 
 
+def _settings(config):
+    ctx = FullContext(config)
+    load_root().register(ctx)
+    (engine,) = ctx.engines
+    return engine._tree_settings
+
+
+def test_each_setting_is_its_own_labelled_field():
+    """#89: one ``tree`` dict rendered as a JSON box; Hermes renders flat keys as fields."""
+    from dataclasses import asdict, fields
+
+    from hermes_cli.plugins_manifest import parse_manifest_file
+
+    from hermes_ariadne.tree_builder import TreeSettings
+
+    schema = parse_manifest_file(ROOT / "plugin.yaml", ROOT, "user", "").config_schema
+    defaults = asdict(TreeSettings())
+    assert sorted(schema) == sorted(f.name for f in fields(TreeSettings))
+    assert list(schema)[:3] == ["tail_bytes", "high", "jobs"]  # most used first
+    for key, spec in schema.items():
+        assert spec["type"] == ("number" if key == "exit_wait" else "int"), key
+        assert spec["default"] == defaults[key], key
+        assert spec["label"] and spec["label"] != key, key
+        assert spec["description"], key
+
+
+def test_hermes_shows_the_saved_value_of_each_field(monkeypatch):
+    import hermes_cli.config
+    from hermes_cli.plugins_settings.fields import plugin_settings_fields
+
+    config = {"plugins": {"entries": {"ariadne": {"settings": {"jobs": 16}}}}}
+    monkeypatch.setattr(hermes_cli.config, "load_config_readonly", lambda: config)
+    shown = {f["key"]: f for f in plugin_settings_fields("ariadne", ROOT)}
+    assert shown["jobs"]["type"] == "number" and shown["jobs"]["value"] == 16
+    assert shown["jobs"]["label"] == "Summary calls at once"
+    assert shown["high"]["value"] == 128000  # unset: its default
+
+
+def test_flat_settings_configure_the_engine():
+    settings = _settings({"jobs": 16, "tail_bytes": 0, "exit_wait": 2.5})
+    assert (settings.jobs, settings.tail_bytes, settings.exit_wait) == (16, 0, 2.5)
+
+
+def test_a_legacy_tree_block_still_works_and_flat_settings_win():
+    settings = _settings({"tree": {"jobs": 8, "high": 64000}, "jobs": 16})
+    assert (settings.jobs, settings.high) == (16, 64000)
+
+
+@pytest.mark.parametrize("value", [0, 65, True, "8", 4.5])
+def test_an_invalid_flat_setting_refuses_the_engine_and_names_it(value):
+    with pytest.raises((TypeError, ValueError), match="jobs"):
+        load_root().register(FullContext({"jobs": value}))
+
+
 @pytest.mark.parametrize("tree", [{"unknown_limit": 1}, {"high": 0}, {"jobs": True}, "x"])
 def test_invalid_tree_config_refuses_engine(tree):
     with pytest.raises((TypeError, ValueError)):
