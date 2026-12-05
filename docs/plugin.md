@@ -140,9 +140,13 @@ thousands of calls; the first real run made about 210 calls (~2.1M tokens) for
 
 Failed summaries never stop the tree, they only delay it (as in UniiChat): a
 failed call is never replaced by anything, it is asked again until a model
-answers, so every line is eventually a model's summary. The one exception is
-also UniiChat's: a model that answers with nothing (a refusal) gets its
-source, clipped. A
+answers, so every line that needs a summary (a long message, every merge)
+eventually gets a model's answer. A message short enough is its own line,
+verbatim, and the opt-in lifetime caps stop new calls once reached. As in
+UniiChat, an empty answer is not asked again: the line keeps the shortest
+earlier answer, else its source, clipped. A refusal written out as text is
+stored as the line like any answer, because Hermes reports no stop reason to
+tell it apart (#99). A
 summary call that fails (provider error, timeout after `timeout` seconds, a
 non-text result) is asked again after `retry_base` seconds (30), doubling with
 each consecutive failure up to `retry_max` (3600); the schedule survives
