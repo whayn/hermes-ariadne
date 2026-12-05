@@ -82,9 +82,12 @@ Tools:
   own line), `summaries` (lines of the tree in that lane; a line spanning both
   belongs to the lane of its last message, as the builder schedules it),
   `built`, `waiting`, `running`, `retrying`, `paused_for` and `up_to_date`.
-  A live line that spans imported messages waits for their lines, so during a
-  long or failing import `live.up_to_date` can be false while every live
-  message is built (`messages_built` equals `messages`). Counts only, no text,
+  A live line that spans imported messages waits for their lines (as in
+  UniiChat, a line belongs to the side of its last message), so during a long
+  or failing import `live.up_to_date` can be false while every live message is
+  built (`messages_built` equals `messages`). `errors` counts the summaries
+  waiting to retry by error type and HTTP status (e.g. `BadRequestError:400`),
+  and `most_failures` is the most failed calls in a row of one of them. Counts only, no text,
   titles or paths. `selection.status` is `selected`,
   `declined`, or `not_evaluated`. A decline includes a reason and, for request
   shape errors, a `shape_check` label without message text (for `message_identity`,
@@ -135,8 +138,11 @@ estimate was 60,282 calls. Large imports and the first backfill can mean
 thousands of calls; the first real run made about 210 calls (~2.1M tokens) for
 215 messages.
 
-Failed summaries never stop the tree, they only delay it (as in UniiChat),
-except a summary that fails every time (see the cost below). A
+Failed summaries never stop the tree, they only delay it (as in UniiChat): a
+failed call is never replaced by anything, it is asked again until a model
+answers, so every line is eventually a model's summary. The one exception is
+also UniiChat's: a model that answers with nothing (a refusal) gets its
+source, clipped. A
 summary call that fails (provider error, timeout after `timeout` seconds, a
 non-text result) is asked again after `retry_base` seconds (30), doubling with
 each consecutive failure up to `retry_max` (3600); the schedule survives
@@ -154,8 +160,11 @@ been billed by the provider. During an outage the failed summaries are asked
 again after 30 s, 1, 2, 4… minutes, so at most 7 calls each in the first hour
 and then one an hour, up to `jobs` (4) summaries per lane at a time. A summary that
 fails every time while the provider works (for example a request too large for
-a pinned model's context window) is retried once an hour indefinitely and its
-older history is not merged above it. Set `max_jobs` or
+a pinned model's context window) is retried once an hour indefinitely, and the
+lines above it wait, until its cause is fixed (another model under
+`auxiliary.ariadne_summary`, a lower `max_request_bytes`); `ariadne_memory_status`
+`lanes.<lane>.errors` names it with its HTTP status, and its `retry` action asks
+at once. Set `max_jobs` or
 `max_total_request_bytes` for a hard lifetime cap.
 
 `ariadne_memory_status` shows how many summaries are waiting (`retrying`), when
