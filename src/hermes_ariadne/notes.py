@@ -142,11 +142,20 @@ def _conversation(row):
     return result
 
 
+def storable(value):
+    """True when ``value`` encodes as UTF-8 (no lone surrogate), as SQLite stores text."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _clip(value, limit):
     if value is None:
         return None
-    if not isinstance(value, str):
-        raise ValueError("conversation fields must be strings")
+    if not isinstance(value, str) or not storable(value):
+        raise ValueError("conversation fields must be storable strings")
     value = " ".join(value.split())
     return value[:limit] or None
 
@@ -154,8 +163,8 @@ def _clip(value, limit):
 def conversation_fields(*, title=None, preview=None, summary=None, source=None):
     """Validate and normalize index metadata without touching storage."""
     if summary is not None:
-        if not isinstance(summary, str):
-            raise ValueError("summary must be a string")
+        if not isinstance(summary, str) or not storable(summary):
+            raise ValueError("summary must be a storable string")
         summary = summary.strip()[:MAX_SUMMARY_CHARS] or None
     return {
         "title": _clip(title, MAX_TITLE_CHARS),

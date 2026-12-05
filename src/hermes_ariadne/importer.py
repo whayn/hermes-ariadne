@@ -16,7 +16,7 @@ import hashlib
 import json
 
 from .conversations import RestrictedEvidence
-from .notes import NoteStore, StorageRefused, conversation_fields
+from .notes import NoteStore, StorageRefused, conversation_fields, storable
 from .private_paths import archive_path, mkdir_private
 from .retrieval import _require_supported_data_use, _UnsupportedDataUse
 from .store import EventStore, canonical_json
@@ -95,7 +95,7 @@ def message_row(item, conv_id, position):
     for optional in ("timestamp", "speaker"):
         value = item.get(optional)
         if value is not None:
-            if not isinstance(value, str) or len(value) > 200:
+            if not isinstance(value, str) or len(value) > 200 or not storable(value):
                 raise InvalidImport(f"invalid_{optional}")
             row[optional] = value
     return row
@@ -174,6 +174,9 @@ class Importer:
             None,
         )
         preview = preview if offset == 0 else None
+        if preview is not None and not storable(preview):  # derived index text: the archive
+            # keeps the exact original (lone surrogates included), the preview replaces them
+            preview = preview.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
         # Every refusal happens before the archive is written: metadata, then storage.
         for name, value in (("title", title), ("summary", summary), ("source", source)):
             try:

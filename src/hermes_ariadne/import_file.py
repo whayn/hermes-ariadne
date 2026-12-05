@@ -242,7 +242,9 @@ def _line(raw, number, offset, seen):
     if not conv.keys() <= CONVERSATION_FIELDS:
         return "unknown_field"
     title = conv.get("title")
-    if title is not None and not isinstance(title, str):
+    try:
+        conversation_fields(title=title)
+    except ValueError:
         return "invalid_title"
     try:
         if conv.get("source") is not None and not isinstance(conv["source"], dict):

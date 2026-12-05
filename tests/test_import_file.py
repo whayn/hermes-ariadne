@@ -377,6 +377,7 @@ def test_empty_data_use_is_admitted_like_the_inline_import(home, tmp_path):
          "message_too_large"),
         (json.dumps({**conv("x"), "title": 5}), "invalid_title"),
         (json.dumps({**conv("x"), "source": "export.json"}), "invalid_source"),
+        (json.dumps({**conv("x"), "title": "t\udc80"}), "invalid_title"),
     ],
 )  # fmt: skip
 def test_an_invalid_line_refuses_the_whole_file_in_both_modes(home, tmp_path, bad, code):

@@ -368,3 +368,35 @@ def test_restricted_refusal_names_the_message(home):
         "index": 2,
     }
     assert not (home / "ariadne" / "events.sqlite3").exists()
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        ({"title": "t\udc80"}, {"error": "invalid_title"}),
+        ({"summary": "s\ud800"}, {"error": "invalid_summary"}),
+        (
+            {"messages": [*_chat(1), {"role": "user", "content": "x", "speaker": "\udfff"}]},
+            {"error": "invalid_speaker", "index": 1},
+        ),
+    ],
+)  # fmt: skip
+def test_metadata_that_cannot_be_stored_is_refused_before_archiving(home, args, expected):
+    """A lone surrogate (a truncated emoji in an export) cannot be stored as UTF-8: it is
+    refused up front, never archived and then reported as a failure (review of #92)."""
+    reply = _import(home, **{"key": "k", "messages": _chat(2), **args})
+    assert reply == {"ok": False, **expected}
+    assert not (home / "ariadne" / "events.sqlite3").exists()
+
+
+def test_message_text_with_a_lone_surrogate_is_archived_exactly(home):
+    """The archive keeps lone surrogates losslessly (as for live chats); only the derived
+    preview replaces them so the index can store it (review of #92)."""
+    text = "cut emoji \ud83d here"
+    reply = _import(home, key="k", messages=[{"role": "user", "content": text}], title="T")
+    assert reply["ok"] and reply["archived"] == 1, reply
+    assert "error" not in reply["tree"]
+    stored = ArchiveReader(home).page(reply["id"])["messages"][0]
+    assert stored["content"] == text
+    preview = NoteStore(home).get_conversation(reply["id"])["preview"]
+    assert preview == "cut emoji \ufffd here"
