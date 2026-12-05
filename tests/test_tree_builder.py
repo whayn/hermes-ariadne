@@ -1116,7 +1116,8 @@ def test_status_splits_progress_by_lane(home, log):
     lanes = b.status()["lanes"]
     assert lanes["live"] == {
         "conversations": 1, "messages": 2, "messages_built": 0, "summaries": 3, "built": 0,
-        "waiting": 3, "running": 0, "retrying": 0, "paused_for": None, "up_to_date": False,
+        "waiting": 3, "running": 0, "retrying": 0, "paused_for": None, "errors": {},
+        "most_failures": 0, "up_to_date": False,
     }  # fmt: skip
     assert lanes["import"]["conversations"] == 2 and lanes["import"]["messages"] == 4
     assert lanes["import"]["summaries"] == 2 * 6 - 2 - 3  # 10 nodes over 6 leaves, minus live's 3
@@ -1192,3 +1193,88 @@ def test_status_ignores_jobs_launched_after_it_read_the_log(home, log, monkeypat
             b._inflight.clear()
     assert lanes["import"]["running"] == 0 and lanes["live"]["messages"] == 3
     assert lanes["import"]["conversations"] == 0 and lanes["import"]["messages"] == 0
+
+
+# -- a summary that keeps failing is retried, never replaced (#96) -------------------------
+
+
+class HttpError(Exception):
+    """A provider SDK error: ``status_code`` on the exception (openai, anthropic)."""
+
+    def __init__(self, status_code):
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+
+
+class WrappedError(Exception):
+    pass
+
+
+def test_a_request_error_is_retried_and_reported_with_its_status(home, log):
+    log.add(long("I"), session="old", origin="import")
+    log.add(long("l"), session="live")
+    failing = {"on": True}
+
+    def script(n, messages, kwargs):
+        if failing["on"] and re.search(r"III", messages[1]["content"]):
+            return HttpError(400)
+        if failing["on"] and re.search(r"lll", messages[1]["content"]):
+            return HttpError(503)
+        return f"summary {n}"
+
+    b = builder(home, FakeLlm(script), retry_base=1, retry_max=1)
+    drain(b)
+    job = log.store.jobs()[Part(0, 0)]
+    assert job.state == "uncertain" and job.error_type == "HttpError:400"  # not clipped
+    assert Part(0, 0) not in log.store.nodes()
+    imported = b.status()["lanes"]["import"]
+    assert imported["errors"] == {"HttpError:400": 1} and imported["most_failures"] >= 1
+    assert b.status()["lanes"]["live"]["errors"] == {"HttpError:503": 1}
+    failing["on"] = False  # the user fixes the cause: the same node is built by the model
+    b.retry()
+    drain(b)
+    assert log.store.nodes()[Part(0, 0)].startswith("summary")
+    assert b.status()["lanes"]["import"]["errors"] == {}
+
+
+def test_the_status_of_a_wrapped_error_is_found_on_its_cause(home, log):
+    log.add(long("x"))
+
+    def script(n, messages, kwargs):
+        try:
+            raise HttpError(503)
+        except HttpError as cause:
+            error = WrappedError("call failed")
+            error.__cause__ = cause
+            return error
+
+    b = builder(home, FakeLlm(script), retry_base=3600)
+    drain(b)
+    assert log.store.jobs()[Part(0, 0)].error_type == "WrappedError:503"
+
+
+class HostileError(Exception):
+    """An exception whose ``status_code``/``response`` properties themselves raise."""
+
+    @property
+    def status_code(self):
+        raise RuntimeError("lazy attribute failed")
+
+    @property
+    def response(self):
+        raise KeyError("no response")
+
+
+def test_an_error_whose_attributes_raise_still_settles_the_reservation(home, log):
+    log.add(long("x"))
+    b = builder(home, FakeLlm(lambda n, m, k: HostileError("x")), retry_base=3600)
+    drain(b)
+    job = log.store.jobs()[Part(0, 0)]
+    assert job.state == "uncertain" and job.error_type == "HostileError"
+
+
+def test_an_error_without_a_status_keeps_its_type(home, log):
+    log.add(long("x"))
+    b = builder(home, FakeLlm(lambda n, m, k: TimeoutError("slow")), retry_base=3600)
+    drain(b)
+    assert log.store.jobs()[Part(0, 0)].error_type == "TimeoutError"

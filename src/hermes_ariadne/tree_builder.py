@@ -807,7 +807,9 @@ class TreeBuilder:
                     task=TASK,
                 )
             except Exception as error:  # noqa: BLE001 - any failure is an ambiguous outcome
-                self._uncertain(part, type(error).__name__, attempt, job.lane)
+                # Retried after the backoff whatever it is, as UniiChat's patient calls: the
+                # node is only ever a model's answer (or, refused, its source clipped).
+                self._uncertain(part, error_label(error), attempt, job.lane)
                 return "uncertain"
             raw = getattr(result, "text", None)
             if raw is not None and not isinstance(raw, str):
@@ -1059,7 +1061,8 @@ class TreeBuilder:
     # -- status ----------------------------------------------------------------------
 
     def status(self) -> dict:
-        """Counts for diagnostics: no message text, error TYPES only."""
+        """Counts for diagnostics: no message text; errors as their type, with the HTTP
+        status when the error carries one (``error_label``)."""
         store = self._store
         count = store.count()
         nodes = store.nodes()
@@ -1126,9 +1129,15 @@ class TreeBuilder:
         for part in running:
             if part.stop <= count:
                 tally[lane(part)]["running"] += 1
+        errors = {name: {} for name in LANES}
+        most = dict.fromkeys(LANES, 0)
         for part, job in jobs.items():
             if job.state == "uncertain" and part.stop <= count:
-                tally[lane(part)]["retrying"] += 1
+                name = lane(part)
+                tally[name]["retrying"] += 1
+                label = job.error_type or "unknown"
+                errors[name][label] = errors[name].get(label, 0) + 1
+                most[name] = max(most[name], job.failures)
         result = {}
         for name in LANES:
             built = tally[name]["built"]
@@ -1144,9 +1153,30 @@ class TreeBuilder:
                 "running": tally[name]["running"],
                 "retrying": tally[name]["retrying"],
                 "paused_for": pause if pause > 0 else None,
+                "errors": errors[name],
+                "most_failures": most[name],
                 "up_to_date": built == summaries,
             }
         return result
+
+
+def error_label(error: BaseException) -> str:
+    """``Type`` or ``Type:<HTTP status>`` of a failed call, the status from the error or
+    its causes (provider SDKs set ``status_code``; Hermes may wrap them). No message text."""
+    status, seen, current = None, set(), error
+    while current is not None and id(current) not in seen and status is None:
+        seen.add(id(current))
+        try:  # a provider's own attribute access may raise: the label never does
+            found = getattr(current, "status_code", None)
+            if found is None:
+                found = getattr(getattr(current, "response", None), "status_code", None)
+        except Exception:  # noqa: BLE001 - fall back to the type alone
+            found = None
+        if type(found) is int and 100 <= found <= 599:
+            status = found
+        current = current.__cause__ or current.__context__
+    name = type(error).__name__[:80]
+    return name if status is None else f"{name}:{status}"
 
 
 def lane_totals(origins: bytes) -> dict:
