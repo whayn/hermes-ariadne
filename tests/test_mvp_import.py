@@ -301,6 +301,7 @@ SECRET = "SENTINEL-private-text"
     "args, expected",
     [
         ({"key": "", "messages": _chat(1)}, {"error": "invalid_key"}),
+        ({"key": "k\ud800", "messages": _chat(1)}, {"error": "invalid_key"}),
         ({"key": "k", "messages": []}, {"error": "invalid_messages", "limit": 500}),
         ({"key": "k", "messages": SECRET}, {"error": "invalid_messages", "limit": 500}),
         ({"key": "k", "messages": _chat(1), "offset": -1}, {"error": "invalid_offset"}),
@@ -345,9 +346,16 @@ def test_invalid_imports_name_the_field_and_message_without_content(home, args, 
     assert not (home / "ariadne" / "events.sqlite3").exists()
 
 
+def test_a_batch_between_2_and_4_mib_imports(home):
+    chunk = "x" * (1 << 20)
+    reply = _import(home, key="k", messages=[{"role": "user", "content": chunk}] * 3)
+    assert reply["ok"] and reply["archived"] == 3, reply
+
+
 def test_a_batch_over_its_byte_limit_names_where_it_overflowed(home):
     from hermes_ariadne.importer import MAX_BATCH_BYTES
 
+    assert MAX_BATCH_BYTES == 4 << 20
     chunk = "x" * MAX_MESSAGE_BYTES
     count = MAX_BATCH_BYTES // MAX_MESSAGE_BYTES + 1
     reply = _import(home, key="k", messages=[{"role": "user", "content": chunk}] * count)

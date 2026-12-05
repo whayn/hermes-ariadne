@@ -41,7 +41,7 @@ class InvalidImport(ValueError):
 
 
 def conversation_id(key):
-    if not isinstance(key, str) or not key.strip() or len(key) > MAX_KEY_CHARS:
+    if not isinstance(key, str) or not key.strip() or len(key) > MAX_KEY_CHARS or not storable(key):
         raise InvalidImport("invalid_key")
     return IMPORT_PREFIX + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
