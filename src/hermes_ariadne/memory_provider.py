@@ -16,7 +16,7 @@ from agent.memory_provider import MemoryProvider
 
 from . import import_file as jsonl
 from .conversations import ArchiveReader, RestrictedEvidence
-from .importer import MAX_BATCH, Importer
+from .importer import MAX_BATCH, Importer, InvalidImport
 from .notes import MAX_PAGE, NoteStore, StorageRefused
 
 logger = logging.getLogger(__name__)
@@ -319,11 +319,17 @@ class AriadneMemoryProvider(MemoryProvider):
             if result.get("tree", {}).get("appended"):
                 self._kick()
             return _ok(**result)
-        except RestrictedEvidence:
-            return _err("restricted")
+        except RestrictedEvidence as exc:
+            index = getattr(exc, "index", None)
+            if type(index) is not int:
+                return _err("restricted")
+            return json.dumps({"ok": False, "error": "restricted", "index": index})
         except StorageRefused as exc:
             logger.warning("ariadne storage refused: %s", exc)
             return _err("storage_refused")
+        except InvalidImport as exc:  # a fixed code and integers only: no text, no paths
+            fields = {k: v for k, v in exc.fields.items() if type(v) is int}
+            return json.dumps({"ok": False, "error": exc.code, **fields})
         except (ValueError, TypeError):
             return _err("invalid_argument")
         except Exception as exc:

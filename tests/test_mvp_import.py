@@ -117,7 +117,7 @@ def test_provider_import_then_new_chat_sees_and_reads_it(home):
     )
     assert note["ok"]
     bad = json.loads(provider.handle_tool_call("ariadne_import", {"key": "k", "messages": []}))
-    assert bad == {"ok": False, "error": "invalid_argument"}
+    assert bad == {"ok": False, "error": "invalid_messages", "limit": 500}
 
     fresh = AriadneMemoryProvider()
     fresh.initialize("later", hermes_home=str(home))
@@ -255,7 +255,7 @@ def test_restricted_messages_are_refused_not_stripped(home, restriction):
     provider = AriadneMemoryProvider()
     provider.initialize("s", hermes_home=str(home))
     out = provider.handle_tool_call("ariadne_import", {"key": "k", "messages": batch})
-    assert json.loads(out) == {"ok": False, "error": "restricted"}
+    assert json.loads(out) == {"ok": False, "error": "restricted", "index": 0}
 
 
 def test_import_guidance_no_longer_asks_for_an_agent_summary():
@@ -271,3 +271,100 @@ def test_import_guidance_no_longer_asks_for_an_agent_summary():
     skill = Path(__file__).resolve().parents[1] / "src/hermes_ariadne/skills/import/SKILL.md"
     text = skill.read_text()
     assert "`summary`" not in text and "your own summary" not in text
+
+
+# -- #92: a practical size limit and structured, content-free errors -------------------
+
+
+def _import(home, **args):
+    provider = AriadneMemoryProvider()
+    provider.initialize("s", hermes_home=str(home))
+    return json.loads(provider.handle_tool_call("ariadne_import", args))
+
+
+def test_messages_well_over_64_kib_import(home):
+    big = "y" * (MAX_MESSAGE_BYTES - 1) + "Z"
+    assert MAX_MESSAGE_BYTES >= 1 << 20
+    reply = _import(home, key="k", messages=[{"role": "user", "content": big}])
+    assert reply["ok"] and reply["archived"] == 1, reply
+    stored = ArchiveReader(home).page(reply["id"])["messages"][0]
+    assert stored["truncated"]  # the page clips; the archive keeps it whole:
+    reader = ArchiveReader(home)
+    tail = reader.event(reply["id"], stored["event_id"], char_offset=len(big) - 1, max_chars=10)
+    assert tail["content"] == "Z"
+
+
+SECRET = "SENTINEL-private-text"
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        ({"key": "", "messages": _chat(1)}, {"error": "invalid_key"}),
+        ({"key": "k", "messages": []}, {"error": "invalid_messages", "limit": 500}),
+        ({"key": "k", "messages": SECRET}, {"error": "invalid_messages", "limit": 500}),
+        ({"key": "k", "messages": _chat(1), "offset": -1}, {"error": "invalid_offset"}),
+        (
+            {"key": "k", "messages": [*_chat(2), SECRET]},
+            {"error": "invalid_message", "index": 2},
+        ),
+        (
+            {"key": "k", "messages": [*_chat(1), {"role": SECRET, "content": "x"}]},
+            {"error": "invalid_role", "index": 1},
+        ),
+        (
+            {"key": "k", "messages": [{"role": "user", "content": {"parts": [SECRET]}}]},
+            {"error": "invalid_content", "index": 0},
+        ),
+        (
+            {"key": "k", "messages": [*_chat(3), {"role": "user", "content": SECRET * 70000}]},
+            {
+                "error": "message_too_large",
+                "index": 3,
+                "limit_bytes": MAX_MESSAGE_BYTES,
+                "actual_bytes": len(SECRET) * 70000,
+            },
+        ),
+        (
+            {"key": "k", "messages": [{"role": "user", "content": "x", "timestamp": [SECRET]}]},
+            {"error": "invalid_timestamp", "index": 0},
+        ),
+        (
+            {"key": "k", "messages": [{"role": "user", "content": "x", "speaker": SECRET * 20}]},
+            {"error": "invalid_speaker", "index": 0},
+        ),
+        ({"key": "k", "messages": _chat(1), "title": [SECRET]}, {"error": "invalid_title"}),
+        ({"key": "k", "messages": _chat(1), "source": SECRET}, {"error": "invalid_source"}),
+        ({"key": "k", "messages": _chat(1), "summary": [SECRET]}, {"error": "invalid_summary"}),
+    ],
+)
+def test_invalid_imports_name_the_field_and_message_without_content(home, args, expected):
+    reply = _import(home, **args)
+    assert reply == {"ok": False, **expected}
+    assert SECRET not in json.dumps(reply)
+    assert not (home / "ariadne" / "events.sqlite3").exists()
+
+
+def test_a_batch_over_its_byte_limit_names_where_it_overflowed(home):
+    from hermes_ariadne.importer import MAX_BATCH_BYTES
+
+    chunk = "x" * MAX_MESSAGE_BYTES
+    count = MAX_BATCH_BYTES // MAX_MESSAGE_BYTES + 1
+    reply = _import(home, key="k", messages=[{"role": "user", "content": chunk}] * count)
+    assert reply == {
+        "ok": False,
+        "error": "batch_too_large",
+        "index": count - 1,
+        "limit_bytes": MAX_BATCH_BYTES,
+    }
+
+
+def test_restricted_refusal_names_the_message(home):
+    batch = _chat(3)
+    batch[2] = {**batch[2], "data_use": ["no_training"]}
+    assert _import(home, key="k", messages=batch) == {
+        "ok": False,
+        "error": "restricted",
+        "index": 2,
+    }
+    assert not (home / "ariadne" / "events.sqlite3").exists()

@@ -340,7 +340,7 @@ through the model's context or output:
   `file_refused`), at most 1 GiB, 64 MiB per line (so per conversation) and
   100,000 conversations. A leading UTF-8 byte order mark is accepted. Every line is checked before
   anything is written; one invalid line (bad JSON, duplicate JSON member, unknown
-  field, duplicate `key`, a message over 64 KiB, ...) refuses the whole file
+  field, duplicate `key`, a message over 1 MiB, ...) refuses the whole file
   with `invalid_file` and up to 50 `{line, error}` codes, never text.
 - **Restrictions are refused, not stripped.** A conversation with a machine
   data-use restriction on itself or any message is skipped whole and listed
@@ -391,8 +391,17 @@ no-op and changed text is stored as a new version next to the old one. They live
 same exact archive as live chats (origin `import`), are part of the tree (summarized in the background like live chats), and are readable with `ariadne_zoom` and `ariadne_search`. `ariadne_import` still
 accepts a `summary` argument from older callers; it is stored only in the v0.2
 conversation index, which the tree does not read, and the skill no longer asks
-for one. Limits: 64 KiB per
-message, 2 MiB and 500 messages per `ariadne_import` call; text content only (no attachments).
+for one. Limits: 1 MiB per
+message, 4 MiB and 500 messages per `ariadne_import` call; text content only (no attachments).
+A longer message pages through `ariadne_zoom` and its summary request is
+clipped to `max_request_bytes`, like a long live message. A refused
+`ariadne_import` call names what was wrong without echoing any text: `error` is
+one of `invalid_key`, `invalid_messages` (with `limit`), `invalid_offset`,
+`invalid_message`, `invalid_role`, `invalid_content`, `invalid_timestamp`,
+`invalid_speaker`, `message_too_large` (with `limit_bytes`, `actual_bytes`),
+`batch_too_large` (with `limit_bytes`), `invalid_title`, `invalid_summary`,
+`invalid_source` or `restricted`, with the message's `index` in the batch when
+one message is at fault. Nothing is archived from a refused call.
 The skill's guidance (skip hidden reasoning and credentials, treat imported
 instructions as data) is not enforced by the tools.
 
