@@ -16,7 +16,7 @@ import hashlib
 import json
 
 from .conversations import RestrictedEvidence
-from .notes import NoteStore, StorageRefused, conversation_fields
+from .notes import NoteStore, StorageRefused, conversation_fields, storable
 from .private_paths import archive_path, mkdir_private
 from .retrieval import _require_supported_data_use, _UnsupportedDataUse
 from .store import EventStore, canonical_json
@@ -25,28 +25,44 @@ IMPORT_PREFIX = "import-"
 ROLES = ("user", "assistant", "system", "tool")
 MAX_KEY_CHARS = 500
 MAX_BATCH = 500
-MAX_MESSAGE_BYTES = 65536
-MAX_BATCH_BYTES = 2 * 1024 * 1024
+MAX_MESSAGE_BYTES = 1 << 20  # real exports paste logs and files; zoom pages, summaries clip
+MAX_BATCH_BYTES = 4 << 20
 MAX_POSITION = 1_000_000
 
 
+class InvalidImport(ValueError):
+    """A refused import argument: a fixed ``code`` and safe ``fields`` (integers such as
+    the message ``index`` and byte limits), never message text, titles or paths."""
+
+    def __init__(self, code, **fields):
+        super().__init__(code)
+        self.code = code
+        self.fields = fields
+
+
 def conversation_id(key):
-    if not isinstance(key, str) or not key.strip() or len(key) > MAX_KEY_CHARS:
-        raise ValueError("invalid import key")
+    if not isinstance(key, str) or not key.strip() or len(key) > MAX_KEY_CHARS or not storable(key):
+        raise InvalidImport("invalid_key")
     return IMPORT_PREFIX + hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
 
 
 def _messages(messages, conv_id, offset):
     if not isinstance(messages, list) or not 1 <= len(messages) <= MAX_BATCH:
-        raise ValueError("messages must be a nonempty bounded list")
+        raise InvalidImport("invalid_messages", limit=MAX_BATCH)
     if type(offset) is not int or not 0 <= offset <= MAX_POSITION - len(messages):
-        raise ValueError("invalid offset")
+        raise InvalidImport("invalid_offset")
     rows, total = [], 0
     for index, item in enumerate(messages):
-        row = message_row(item, conv_id, offset + index)
+        try:
+            row = message_row(item, conv_id, offset + index)
+        except (InvalidImport, RestrictedEvidence) as exc:
+            exc.index = index  # which message, never its content
+            if isinstance(exc, InvalidImport):
+                exc.fields = {"index": index, **exc.fields}
+            raise
         total += content_bytes(row)
         if total > MAX_BATCH_BYTES:
-            raise ValueError("import batch is too large")
+            raise InvalidImport("batch_too_large", index=index, limit_bytes=MAX_BATCH_BYTES)
         rows.append(row)
     return rows
 
@@ -57,17 +73,20 @@ def content_bytes(row):
 
 def message_row(item, conv_id, position):
     """The archived row of one imported message at ``position`` (shared by file imports)."""
-    if not isinstance(item, dict) or item.get("role") not in ROLES:
-        raise ValueError("each message needs a supported role")
+    if not isinstance(item, dict):
+        raise InvalidImport("invalid_message")
+    if item.get("role") not in ROLES:
+        raise InvalidImport("invalid_role")
     try:  # refuse, never strip, machine data-use restrictions (same policy as retrieval)
         _require_supported_data_use(item)
     except _UnsupportedDataUse as exc:
         raise RestrictedEvidence("import message is restricted") from exc
     content = item.get("content")
     if not isinstance(content, str):
-        raise ValueError("message content must be text")
-    if len(content.encode("utf-8", "surrogatepass")) > MAX_MESSAGE_BYTES:
-        raise ValueError("import batch is too large")
+        raise InvalidImport("invalid_content")
+    size = len(content.encode("utf-8", "surrogatepass"))
+    if size > MAX_MESSAGE_BYTES:
+        raise InvalidImport("message_too_large", limit_bytes=MAX_MESSAGE_BYTES, actual_bytes=size)
     row = {
         "message_uid": hashlib.sha256(f"{conv_id}:{position}".encode()).hexdigest()[:32],
         "role": item["role"],
@@ -76,8 +95,8 @@ def message_row(item, conv_id, position):
     for optional in ("timestamp", "speaker"):
         value = item.get(optional)
         if value is not None:
-            if not isinstance(value, str) or len(value) > 200:
-                raise ValueError(f"invalid {optional}")
+            if not isinstance(value, str) or len(value) > 200 or not storable(value):
+                raise InvalidImport(f"invalid_{optional}")
             row[optional] = value
     return row
 
@@ -155,7 +174,15 @@ class Importer:
             None,
         )
         preview = preview if offset == 0 else None
+        if preview is not None and not storable(preview):  # derived index text: the archive
+            # keeps the exact original (lone surrogates included), the preview replaces them
+            preview = preview.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
         # Every refusal happens before the archive is written: metadata, then storage.
+        for name, value in (("title", title), ("summary", summary), ("source", source)):
+            try:
+                conversation_fields(**{name: value})
+            except (ValueError, TypeError) as exc:
+                raise InvalidImport(f"invalid_{name}") from exc
         conversation_fields(title=title, preview=preview, summary=summary, source=source)
         notes = NoteStore(self.home)
         try:

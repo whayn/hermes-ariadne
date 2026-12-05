@@ -32,7 +32,7 @@ One JSON object per line, one line per conversation:
   `"<file name>#<export's conversation id>"`. It fixes the conversation's id, so
   re-importing the same file adds nothing.
 - `messages` (required, in order): `role` (`user`, `assistant`, `system`,
-  `tool`), `content` (text, at most 64 KiB), optional `timestamp` (ISO 8601;
+  `tool`), `content` (text, at most 1 MiB), optional `timestamp` (ISO 8601;
   copy the export's value, converting Unix seconds to ISO) and `speaker`.
 - `title` and `source` (an object) are optional.
 - No other fields. Keep `data_use` / `display_metadata` exactly as the export

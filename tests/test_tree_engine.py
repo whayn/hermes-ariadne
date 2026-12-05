@@ -1164,6 +1164,45 @@ def test_import_is_appended_with_origin_import_and_returns_an_estimate(home, mon
     assert again["tree"]["appended"] == 0 and again["tree"]["estimate"]["calls"] == 0
 
 
+def test_an_imported_message_over_64_kib_zooms_searches_and_builds(home, monkeypatch):
+    """#92: a 1 MiB imported message pages through zoom, is found by search, and its
+    summary request stays within ``max_request_bytes`` (the leaf source is clipped)."""
+    from hermes_ariadne.importer import MAX_MESSAGE_BYTES
+    from hermes_ariadne.memory_provider import AriadneMemoryProvider
+    from hermes_ariadne.tree_builder import _request_json as tree_builder_request_json
+
+    world = World(home, monkeypatch)
+    a = world.engine("chat-a")
+    provider = AriadneMemoryProvider()
+    provider.initialize("chat-a", hermes_home=str(home), agent_context="primary")
+    big = ("pasted log line " * 70000)[: MAX_MESSAGE_BYTES - 20] + " Quokkatail"
+    assert len(big.encode()) > 1_000_000
+    reply = json.loads(
+        provider.handle_tool_call(
+            "ariadne_import",
+            {"key": "x#1", "messages": [{"role": "user", "content": big},
+                                         {"role": "assistant", "content": "seen"}]},
+        )
+    )  # fmt: skip
+    assert reply["ok"] and reply["tree"]["appended"] == 2, reply
+    world.build(a)
+    status = call(a, "ariadne_memory_status")
+    assert status["lanes"]["import"]["up_to_date"], status["lanes"]
+    limit = world.settings.max_request_bytes
+    sizes = [len(tree_builder_request_json(m)) for m, _ in world.llm.calls]
+    assert world.llm.calls and max(sizes) <= limit
+    found = call(a, "ariadne_search", query="Quokkatail")
+    assert [r["id"] for r in found["results"]] == [0]
+    at, pages, text = 0, 0, ""
+    while True:
+        page = call(a, "ariadne_zoom", id=0, at=at)
+        text, pages = text + page["content"], pages + 1
+        if not page["has_more"]:
+            break
+        at = page["next_at"]
+    assert text == big and pages == -(-len(big) // 8000)
+
+
 def test_memory_status_reports_import_progress_without_text(home, monkeypatch):
     from hermes_ariadne.memory_provider import AriadneMemoryProvider
 
