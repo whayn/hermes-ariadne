@@ -16,7 +16,7 @@ from hermes_ariadne import profile_tree as pt
 from hermes_ariadne import tree_builder
 from hermes_ariadne.store import EventStore, canonical_json
 from hermes_ariadne.tree import Part
-from hermes_ariadne.tree_builder import TASK, TreeBuilder, TreeSettings, estimate
+from hermes_ariadne.tree_builder import TASK, TreeBuilder, TreeSettings, estimate, lane_totals
 from hermes_ariadne.tree_store import TreeStore
 
 DATE = "2026-01-02T03:04:05Z"
@@ -1071,3 +1071,124 @@ def test_unavailable_prefix_does_not_stall_the_fit_sweep(home, log):
         if Part(0, short) in log.store.nodes():
             break
     assert Part(0, short) in log.store.nodes()
+
+
+# -- per-lane progress (#93) ---------------------------------------------------------------
+
+
+def _brute_lanes(origins):
+    count, totals = len(origins), {"live": [0, 0], "import": [0, 0]}
+    for flag in origins:
+        totals["import" if flag else "live"][0] += 1
+    level = 0
+    while (1 << level) <= count:
+        for index in range(count >> level):
+            last = ((index + 1) << level) - 1
+            totals["import" if origins[last] else "live"][1] += 1
+        level += 1
+    return {lane: {"messages": m, "summaries": s} for lane, (m, s) in totals.items()}
+
+
+def test_lane_totals_assign_each_node_to_the_lane_of_its_last_message():
+    import random
+
+    rng = random.Random(93)
+    for count in [*range(0, 70), 1000, 1023, 1024, 1025]:
+        origins = bytes(rng.choice((0, 1)) for _ in range(count))
+        found = lane_totals(origins)
+        assert found == _brute_lanes(origins), count
+        total = sum(lane["summaries"] for lane in found.values())
+        assert total == 2 * count - count.bit_count()  # every node of the tree, once
+
+
+def test_status_splits_progress_by_lane(home, log):
+    for i in range(3):
+        log.add(long(f"I{i}"), session="old-a", origin="import")
+    log.add(long("J"), session="old-b", origin="import")
+    for i in range(2):
+        log.add(long(f"l{i}"), session="live-a")
+
+    def script(n, messages, kwargs):
+        user = messages[1]["content"]
+        return RuntimeError("down") if re.search(r"I[0-9]I|JJJ", user) else f"summary {n}"
+
+    b = builder(home, FakeLlm(script), retry_base=3600)
+    lanes = b.status()["lanes"]
+    assert lanes["live"] == {
+        "conversations": 1, "messages": 2, "messages_built": 0, "summaries": 3, "built": 0,
+        "waiting": 3, "running": 0, "retrying": 0, "paused_for": None, "up_to_date": False,
+    }  # fmt: skip
+    assert lanes["import"]["conversations"] == 2 and lanes["import"]["messages"] == 4
+    assert lanes["import"]["summaries"] == 2 * 6 - 2 - 3  # 10 nodes over 6 leaves, minus live's 3
+    drain(b)
+    lanes = b.status()["lanes"]
+    assert lanes["live"]["built"] == 3 and lanes["live"]["up_to_date"] is True
+    assert lanes["live"]["retrying"] == 0 and lanes["live"]["waiting"] == 0
+    imported = lanes["import"]
+    assert imported["built"] == 0 and imported["waiting"] == imported["summaries"] == 7
+    assert imported["retrying"] >= 1 and imported["up_to_date"] is False
+    assert imported["paused_for"] is not None and imported["paused_for"] > 0
+    assert lanes["live"]["paused_for"] is None and lanes["live"]["messages_built"] == 2
+    assert imported["messages_built"] == 0
+
+
+def test_live_messages_are_reported_built_while_a_merge_waits_on_an_import(home, log):
+    for i in range(4):
+        log.add(long(f"I{i}"), session="old", origin="import")
+    for i in range(4):
+        log.add(long(f"l{i}"), session="live")
+
+    def script(n, messages, kwargs):
+        return RuntimeError("down") if re.search(r"I[01]I", messages[1]["content"]) else "s"
+
+    b = builder(home, FakeLlm(script), retry_base=3600)
+    drain(b)
+    live = b.status()["lanes"]["live"]
+    assert live["messages_built"] == live["messages"] == 4  # every live message has its line
+    assert live["up_to_date"] is False and live["waiting"] == 1  # the root spans the import
+
+
+def test_status_counts_running_jobs_per_lane(home, log):
+    log.add(long("I"), session="old", origin="import")
+    log.add(long("l"), session="live")
+    gate = threading.Event()
+
+    def script(n, messages, kwargs):
+        gate.wait(10)
+        return "s"
+
+    b = builder(home, FakeLlm(script), jobs=1)
+    b.start()
+    try:
+        wait_for(lambda: b.status()["running"] == 2)
+        lanes = b.status()["lanes"]
+        assert lanes["live"]["running"] == 1 and lanes["import"]["running"] == 1
+    finally:
+        gate.set()
+        b.stop(5)
+
+
+def test_status_ignores_jobs_launched_after_it_read_the_log(home, log, monkeypatch):
+    """A job for a message appended during status() is past its count: no IndexError."""
+    for i in range(3):
+        log.add(long(f"l{i}"))
+    b = builder(home, FakeLlm())
+    real_count, done = log.store.count, []
+
+    def count_then_append():
+        found = real_count()
+        if not done:
+            done.append(True)
+            log.add(long("I"), session="new-import", origin="import")  # a new conversation
+            with b._lock:
+                b._inflight[Part(0, 3)] = "import"
+        return found
+
+    monkeypatch.setattr(b._store, "count", count_then_append)
+    try:
+        lanes = b.status()["lanes"]
+    finally:
+        with b._lock:
+            b._inflight.clear()
+    assert lanes["import"]["running"] == 0 and lanes["live"]["messages"] == 3
+    assert lanes["import"]["conversations"] == 0 and lanes["import"]["messages"] == 0

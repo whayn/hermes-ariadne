@@ -220,7 +220,12 @@ _SCHEMAS = [
             "summaries waiting to retry after a failed call (retrying, next_retry_in seconds; "
             "paused_for: a lane holding new calls after repeated failures), "
             "held jobs, caps, and an estimate of the remaining summary "
-            "calls. selection reports the latest context-engine attempt in this chat: "
+            "calls. lanes splits progress into live chats and imported conversations "
+            "(conversations, messages, messages_built, summaries built of total, waiting, "
+            "running, retrying, paused_for, up_to_date); report it as e.g. '42 imported "
+            "chats: 180/640 summaries built, 0 retrying; live chats up to date'. Live "
+            "merges spanning unbuilt imported messages wait for them: when live "
+            "messages_built equals messages, every live message has its line. selection reports the latest context-engine attempt in this chat: "
             "on decline, Hermes uses the original request without Ariadne's tree view. "
             "Use this to check whether the tree view was selected. "
             "Failed summaries are retried automatically; action=retry asks them now instead "
@@ -1249,6 +1254,7 @@ class TreeAriadneEngine(SessionBoundEngine):
             action=action,
             **result,
             selection=selection,
+            lanes=builder["lanes"],
             builder=builder,
             backfill=shared.backfill,
             caps={

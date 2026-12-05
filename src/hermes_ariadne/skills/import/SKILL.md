@@ -70,7 +70,12 @@ earliest timestamp (undated ones last, in file order).
 5. **Import**: the same call with `dry_run: false` and the same filters.
    Summaries build in the background and never block the chat; unsummarized
    messages show as "(not summarized yet: zoom it)" or one range line until
-   then, and `ariadne_memory_status` reports progress. If the result has
+   then. `ariadne_memory_status` `lanes.import` reports progress (imported
+   conversations, `built` of `summaries`, `retrying`) separately from
+   `lanes.live`; tell the user e.g. "42 imported chats: 180/640 summaries
+   built, 0 retrying; live chats up to date". Live chats count as up to date
+   for the user when `lanes.live.messages_built` equals `lanes.live.messages`
+   (some live merges wait for the import to finish). If the result has
    `tree_errors`, run the same import again (it is idempotent).
 6. **Write notes** only for facts that should shape future chats, in your own
    concise words, each with `source: {"kind": "import", "conversation":
@@ -84,8 +89,9 @@ earliest timestamp (undated ones last, in file order).
    anything uncertain.
 
 For a handful of messages typed or pasted in the chat, `ariadne_import` (`key`,
-ordered `messages`, up to 500 per call with `offset`, plus `title`, your own
-`summary` and `source`) archives them directly with the same identities.
+ordered `messages`, up to 500 per call with `offset`, plus `title` and `source`
+with the first batch) archives them directly with the same identities. Do not
+write summaries of imported conversations: Ariadne builds them.
 
 ## Rules
 

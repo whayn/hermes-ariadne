@@ -256,3 +256,18 @@ def test_restricted_messages_are_refused_not_stripped(home, restriction):
     provider.initialize("s", hermes_home=str(home))
     out = provider.handle_tool_call("ariadne_import", {"key": "k", "messages": batch})
     assert json.loads(out) == {"ok": False, "error": "restricted"}
+
+
+def test_import_guidance_no_longer_asks_for_an_agent_summary():
+    """#93: the summary is only stored in the legacy index, which nothing reads."""
+    from pathlib import Path
+
+    from hermes_ariadne.memory_provider import AriadneMemoryProvider
+
+    schemas = {s["name"]: s for s in AriadneMemoryProvider().get_tool_schemas()}
+    tool = schemas["ariadne_import"]
+    assert "summary" not in tool["description"].lower().replace("summary model", "")
+    assert "summary" not in tool["parameters"]["properties"]
+    skill = Path(__file__).resolve().parents[1] / "src/hermes_ariadne/skills/import/SKILL.md"
+    text = skill.read_text()
+    assert "`summary`" not in text and "your own summary" not in text

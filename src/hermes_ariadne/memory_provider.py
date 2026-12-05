@@ -72,8 +72,8 @@ _IMPORT_SCHEMA = {
         "Archive one conversation read from user-supplied files (any export format; "
         "interpret it yourself first, following the ariadne:import skill). Send messages "
         "in order as {role, content, optional timestamp/speaker}, in batches with offset; "
-        "the same key and offset is idempotent. Give a short title, your own summary of "
-        "the whole conversation, and the source file. Archived conversations join the "
+        "the same key and offset is idempotent. Give a short title and the source file "
+        "with the first batch. Archived conversations join the "
         "memory view of every chat (open them with ariadne_zoom); their summaries build "
         "in the background and the result's tree.estimate says how many summary model "
         "calls the batch adds: tell the user. Save durable facts separately with "
@@ -103,7 +103,6 @@ _IMPORT_SCHEMA = {
             },
             "offset": {"type": "integer", "minimum": 0},
             "title": {"type": "string"},
-            "summary": {"type": "string", "description": "Agent-written summary (index only)."},
             "source": {"type": "object", "description": 'e.g. {"file": "conversations.json"}'},
         },
         "required": ["key", "messages"],

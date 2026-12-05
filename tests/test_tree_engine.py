@@ -1164,6 +1164,39 @@ def test_import_is_appended_with_origin_import_and_returns_an_estimate(home, mon
     assert again["tree"]["appended"] == 0 and again["tree"]["estimate"]["calls"] == 0
 
 
+def test_memory_status_reports_import_progress_without_text(home, monkeypatch):
+    from hermes_ariadne.memory_provider import AriadneMemoryProvider
+
+    world = World(home, monkeypatch)
+    a = world.engine("chat-a")
+    world.turn(a, "chat-a", "A")
+    provider = AriadneMemoryProvider()
+    provider.initialize("chat-a", hermes_home=str(home), agent_context="primary")
+    secret = "SENTINEL-import-text "
+    for key in ("export.json#1", "export.json#2"):
+        messages = [
+            {"role": "user", "content": secret * 40},
+            {"role": "assistant", "content": secret * 40},
+        ]
+        reply = json.loads(
+            provider.handle_tool_call(
+                "ariadne_import", {"key": key, "messages": messages, "title": secret}
+            )
+        )
+        assert reply["ok"], reply
+    status = call(a, "ariadne_memory_status")
+    assert secret.strip() not in json.dumps(status)
+    lanes = status["lanes"]
+    assert lanes["live"]["conversations"] == 1 and lanes["live"]["messages"] == 4
+    assert lanes["import"]["conversations"] == 2 and lanes["import"]["messages"] == 4
+    assert lanes["import"]["built"] == 0 and lanes["import"]["up_to_date"] is False
+    assert status["builder"]["lanes"] == lanes
+    world.build(a)
+    lanes = call(a, "ariadne_memory_status")["lanes"]
+    assert lanes["import"]["up_to_date"] and lanes["live"]["up_to_date"]
+    assert lanes["import"]["built"] == lanes["import"]["summaries"] > 0
+
+
 # --------------------------------------------------------------------------- #
 # Tools
 # --------------------------------------------------------------------------- #
