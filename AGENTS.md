@@ -22,8 +22,10 @@ against these behaviors:
   `ariadne_search` finds exact words.
 - **Never blocks, never gives up.** Summaries are built in the background; a
   turn never waits for them. A failed summary call is retried after a persisted
-  backoff; failures delay a node, never stop the tree. The live chat's
-  summaries never wait on an import.
+  backoff, however often it fails, so every line is eventually a model's
+  summary (a model's refusal: its source, clipped); failures delay a node, never
+  stop the tree. The live chat's own lines never wait on an import; a coarser
+  line covering both waits for both, as in UniiChat.
 - **Always a view.** When a request does not fit, send a smaller view (less
   verbatim, coarser lines, compact index) rather than the full history. Decline
   (return `None`, Hermes sends its own request) only when the messages that must
