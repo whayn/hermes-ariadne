@@ -161,8 +161,11 @@ again after 30 s, 1, 2, 4… minutes, so at most 7 calls each in the first hour
 and then one an hour, up to `jobs` (4) summaries per lane at a time. A summary that
 fails every time while the provider works (for example a request too large for
 a pinned model's context window) is retried once an hour indefinitely, and the
-lines above it wait, until its cause is fixed (another model under
-`auxiliary.ariadne_summary`, a lower `max_request_bytes`); `ariadne_memory_status`
+lines above it wait, until its cause is fixed: another model under
+`auxiliary.ariadne_summary`, or a smaller request (a lower `seen_high` shrinks
+every request's context; a lower `max_request_bytes` clips a single message's
+text, but a merge over that cap is held with no call, so lower it only with
+`seen_high`). `ariadne_memory_status`
 `lanes.<lane>.errors` names it with its HTTP status, and its `retry` action asks
 at once. Set `max_jobs` or
 `max_total_request_bytes` for a hard lifetime cap.

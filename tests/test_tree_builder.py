@@ -1253,6 +1253,26 @@ def test_the_status_of_a_wrapped_error_is_found_on_its_cause(home, log):
     assert log.store.jobs()[Part(0, 0)].error_type == "WrappedError:503"
 
 
+class HostileError(Exception):
+    """An exception whose ``status_code``/``response`` properties themselves raise."""
+
+    @property
+    def status_code(self):
+        raise RuntimeError("lazy attribute failed")
+
+    @property
+    def response(self):
+        raise KeyError("no response")
+
+
+def test_an_error_whose_attributes_raise_still_settles_the_reservation(home, log):
+    log.add(long("x"))
+    b = builder(home, FakeLlm(lambda n, m, k: HostileError("x")), retry_base=3600)
+    drain(b)
+    job = log.store.jobs()[Part(0, 0)]
+    assert job.state == "uncertain" and job.error_type == "HostileError"
+
+
 def test_an_error_without_a_status_keeps_its_type(home, log):
     log.add(long("x"))
     b = builder(home, FakeLlm(lambda n, m, k: TimeoutError("slow")), retry_base=3600)

@@ -1061,7 +1061,8 @@ class TreeBuilder:
     # -- status ----------------------------------------------------------------------
 
     def status(self) -> dict:
-        """Counts for diagnostics: no message text, error TYPES only."""
+        """Counts for diagnostics: no message text; errors as their type, with the HTTP
+        status when the error carries one (``error_label``)."""
         store = self._store
         count = store.count()
         nodes = store.nodes()
@@ -1165,9 +1166,12 @@ def error_label(error: BaseException) -> str:
     status, seen, current = None, set(), error
     while current is not None and id(current) not in seen and status is None:
         seen.add(id(current))
-        found = getattr(current, "status_code", None)
-        if found is None:
-            found = getattr(getattr(current, "response", None), "status_code", None)
+        try:  # a provider's own attribute access may raise: the label never does
+            found = getattr(current, "status_code", None)
+            if found is None:
+                found = getattr(getattr(current, "response", None), "status_code", None)
+        except Exception:  # noqa: BLE001 - fall back to the type alone
+            found = None
         if type(found) is int and 100 <= found <= 599:
             status = found
         current = current.__cause__ or current.__context__
