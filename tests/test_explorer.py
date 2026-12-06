@@ -10,7 +10,7 @@ import stat
 from pathlib import Path
 
 import pytest
-from test_tree_builder import FakeLlm, Log, builder, drain, long
+from test_tree_builder import DATE, FakeLlm, Log, builder, drain, long
 
 from hermes_ariadne import explorer
 from hermes_ariadne.conversations import RestrictedEvidence
@@ -316,10 +316,13 @@ def test_children_refuse_messages_lines_off_the_tree_and_unknown_ranges(home, lo
 def test_children_list_the_legend_of_tags_in_their_text(home, log):
     log.add("hello", session="s1")
     log.add("there", session="s1")
-    tag = TreeStore(home).tag("s1")
-    TreeStore(home).put_node(Part(0, 0), f"{tag} said hello")
-    result = explorer.children(ro(home), 0, 2)
-    assert len(result["conversations"]) == 1 and result["conversations"][0].startswith(tag)
+    store = TreeStore(home)
+    store.append("s1", [], origin="live", title="Tyres & <tubes>")
+    tag = store.tag("s1")
+    store.put_node(Part(0, 0), f"{tag} said hello")
+    (entry,) = explorer.children(ro(home), 0, 2)["conversations"]
+    assert entry == {"tag": tag, "title": "Tyres & <tubes>", "first": DATE, "last": DATE}
+    assert explorer.roots(ro(home))["conversations"] == []  # no built line mentions it
 
 
 # -- messages and search -----------------------------------------------------------------

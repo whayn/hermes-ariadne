@@ -44,11 +44,29 @@ def legend_of(store):
     return legend
 
 
+def _present(legend, texts):
+    return sorted({t for text in texts for t in pt._TAG_IN_TEXT.findall(text)} & set(legend))
+
+
 def _conversations(store, texts):
-    """Legend lines of the conversation tags that appear in ``texts``."""
+    """Legend lines of the conversation tags that appear in ``texts`` (the model's form)."""
     legend = legend_of(store)
-    present = sorted({t for text in texts for t in pt._TAG_IN_TEXT.findall(text)} & set(legend))
-    return [pt._legend_line(tag, legend[tag]) for tag in present]
+    return [pt._legend_line(tag, legend[tag]) for tag in _present(legend, texts)]
+
+
+def _legend(store, texts):
+    """``[{tag, title, first, last}]`` of the conversation tags in ``texts`` (raw values, for
+    a UI that shows them as plain text)."""
+    legend = legend_of(store)
+    return [
+        {
+            "tag": tag,
+            "title": legend[tag].title or None,
+            "first": legend[tag].first_date,
+            "last": legend[tag].last_date,
+        }
+        for tag in _present(legend, texts)
+    ]
 
 
 def _part(position, n):
@@ -286,7 +304,7 @@ def _lines(store, parts, now):
     jobs = store.jobs_for(parts)
     lines = [_line(part, nodes, jobs, now) for part in parts]
     texts = [line["text"] for line in lines if line["text"]]
-    return lines, _conversations(store, texts)
+    return lines, _legend(store, texts)
 
 
 def roots(store, *, now=None):
