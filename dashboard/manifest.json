@@ -1,0 +1,13 @@
+{
+  "name": "ariadne",
+  "label": "Ariadne",
+  "description": "Memory tree progress and explorer backend for the Ariadne plugin (the UI is in the desktop app and webapp).",
+  "icon": "Network",
+  "version": "0.3.0",
+  "tab": {
+    "path": "/ariadne",
+    "hidden": true
+  },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}

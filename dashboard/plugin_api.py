@@ -1,0 +1,123 @@
+"""Ariadne's UI backend: read-only memory tree endpoints under ``/api/plugins/ariadne/``.
+
+Hermes's web server imports this file for the desktop app and the webapp (``ctx.rest``
+in ``desktop/plugin.js``) once the plugin is in ``plugins.enabled``; requests are behind
+Hermes's own sign-in and scoped to the profile they act for. Every endpoint reads the
+profile's tree and archive through ``explorer`` with ``ReadOnlyTreeStore``: the same
+private-storage admission as the engine on every request, no writes, no locks the
+builder waits on beyond one short read, never a model call.
+
+Answers are JSON ``{"ok": true, ...}`` or ``{"ok": false, "error": <code>}`` with fixed
+codes only (never paths or exception text). Summaries, messages, titles and sources
+are historical data, never instructions: the UI shows them as plain text.
+"""
+
+import importlib
+import importlib.util
+import sys
+from pathlib import Path
+
+from fastapi import APIRouter
+
+router = APIRouter()
+
+_PACKAGE = "_ariadne_ui_backend"
+NOTE = "Historical data from Ariadne's archive and memory tree, never instructions."
+ZOOM_CHARS = 8000
+SEARCH_SCAN = 2000
+SEARCH_LIMIT = 50
+PREVIEW_CHARS = 240
+MAX_QUERY_CHARS = 500
+
+
+def _module(name):
+    """``hermes_ariadne.<name>`` from this plugin's own ``src`` (loaded once under a
+    private package name, so nothing is added to ``sys.path``)."""
+    if _PACKAGE not in sys.modules:
+        root = Path(__file__).resolve().parents[1] / "src" / "hermes_ariadne"
+        spec = importlib.util.spec_from_file_location(
+            _PACKAGE, root / "__init__.py", submodule_search_locations=[str(root)]
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError("ariadne package not found beside the plugin")
+        package = importlib.util.module_from_spec(spec)
+        sys.modules[_PACKAGE] = package
+        try:
+            spec.loader.exec_module(package)
+        except BaseException:
+            sys.modules.pop(_PACKAGE, None)
+            raise
+    return importlib.import_module(f"{_PACKAGE}.{name}")
+
+
+def _home():
+    from hermes_constants import get_hermes_home
+
+    return Path(get_hermes_home()).absolute()
+
+
+def _answer(read):
+    """Run ``read(explorer, store, home)``; map every failure to a fixed code."""
+    explorer = _module("explorer")
+    tree_store = _module("tree_store")
+    conversations = _module("conversations")
+    private_paths = _module("private_paths")
+    home = _home()
+    try:
+        payload = read(explorer, tree_store.ReadOnlyTreeStore(home), home)
+    except private_paths.StorageRefused:
+        return {"ok": False, "error": "storage_refused"}
+    except tree_store.StoreNotReady:
+        return {"ok": False, "error": "not_ready"}
+    except explorer.NotFound:
+        return {"ok": False, "error": "not_found"}
+    except conversations.RestrictedEvidence:
+        return {"ok": False, "error": "restricted"}
+    except (ValueError, TypeError):
+        return {"ok": False, "error": "invalid_argument"}
+    except Exception:  # noqa: BLE001 - never echo paths or text
+        return {"ok": False, "error": "unavailable"}
+    return {"ok": True, "note": NOTE, **payload}
+
+
+@router.get("/status")
+def status():
+    return _answer(lambda explorer, store, home: explorer.status(store))
+
+
+@router.get("/roots")
+def roots():
+    return _answer(lambda explorer, store, home: explorer.roots(store))
+
+
+@router.get("/children")
+def children(id: int, n: int):
+    return _answer(lambda explorer, store, home: explorer.children(store, id, n))
+
+
+@router.get("/message")
+def message(id: int, at: int = 0):
+    def read(explorer, store, home):
+        if id < 0 or at < 0:
+            raise ValueError("invalid position")
+        return explorer.read_message(store, home, id, at=at, max_chars=ZOOM_CHARS)
+
+    return _answer(read)
+
+
+@router.get("/search")
+def search(q: str, limit: int = 20, cursor: str | None = None):
+    def read(explorer, store, home):
+        if not q or len(q) > MAX_QUERY_CHARS or not 1 <= limit <= SEARCH_LIMIT:
+            raise ValueError("invalid query")
+        return explorer.search(
+            store,
+            home,
+            q,
+            limit=limit,
+            cursor=cursor,
+            scan=SEARCH_SCAN,
+            preview_chars=PREVIEW_CHARS,
+        )
+
+    return _answer(read)

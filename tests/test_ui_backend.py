@@ -1,0 +1,147 @@
+"""The UI backend (``dashboard/plugin_api.py``, issue #101): read-only tree endpoints
+mounted by Hermes's web server, answering fixed error codes and never writing."""
+
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+fastapi = pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+from test_explorer import snapshot  # noqa: E402
+from test_tree_builder import Log  # noqa: E402
+
+SENTINEL = "SENTINEL-b4ck"
+
+
+def load_api():
+    """Import the file the way Hermes does (``plugin_isolation.import_user_code``)."""
+    from hermes_cli.plugin_isolation import import_user_code
+
+    return import_user_code(ROOT / "dashboard" / "plugin_api.py", "hermes_dashboard_plugin_ariadne")
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home)
+    return home
+
+
+@pytest.fixture
+def client(home):
+    api = load_api()
+    app = fastapi.FastAPI()
+    app.include_router(api.router, prefix="/api/plugins/ariadne")
+    with TestClient(app) as client:
+        yield client
+    sys.modules.pop("hermes_dashboard_plugin_ariadne", None)
+
+
+def get(client, path, **params):
+    response = client.get("/api/plugins/ariadne" + path, params=params)
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_manifest_declares_the_api_and_no_visible_tab():
+    manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text())
+    assert manifest["name"] == "ariadne" and manifest["api"] == "plugin_api.py"
+    assert manifest["tab"]["hidden"] is True
+    assert (ROOT / "dashboard" / manifest["entry"]).is_file()
+
+
+def test_hermes_discovers_the_backend_from_the_plugin_layout(tmp_path):
+    from hermes_cli.web_server_dashboard import _dashboard_plugin_entry
+
+    data = json.loads((ROOT / "dashboard" / "manifest.json").read_text())
+    entry = _dashboard_plugin_entry(data, "ariadne", ROOT / "dashboard", "user")
+    assert entry["has_api"] is True and entry["_api_file"] == "plugin_api.py"
+    assert entry["tab"]["hidden"] is True
+
+
+def test_an_empty_profile_answers_and_creates_nothing(client, home):
+    before = snapshot(home)
+    status = get(client, "/status")
+    assert status["ok"] is True and status["messages"] == 0
+    assert get(client, "/roots")["lines"] == []
+    assert get(client, "/message", id=0) == {"ok": False, "error": "not_found"}
+    assert get(client, "/search", q="x")["results"] == []
+    assert snapshot(home) == before and not (home / "ariadne").exists()
+
+
+def test_endpoints_browse_read_and_search_the_tree(client, home):
+    log = Log(home)
+    for i in range(3):
+        log.add(f"message {i} {SENTINEL}", session="s1")
+    status = get(client, "/status")
+    assert status["ok"] and status["lanes"]["live"]["messages"] == 3
+    assert SENTINEL not in json.dumps(status)
+    roots = get(client, "/roots")
+    assert [(line["id"], line["n"]) for line in roots["lines"]] == [(0, 2), (2, 1)]
+    assert roots["note"].startswith("Historical data")
+    lines = get(client, "/children", id=0, n=2)["lines"]
+    assert [line["state"] for line in lines] == ["waiting", "waiting"]
+    page = get(client, "/message", id=1)
+    assert page["ok"] and page["content"] == f"message 1 {SENTINEL}"
+    hits = get(client, "/search", q=SENTINEL, limit=2)
+    assert [hit["id"] for hit in hits["results"]] == [2, 1] and hits["next_cursor"]
+    more = get(client, "/search", q=SENTINEL, limit=2, cursor=hits["next_cursor"])
+    assert [hit["id"] for hit in more["results"]] == [0]
+
+
+@pytest.mark.parametrize(
+    "path, params",
+    [
+        ("/children", {"id": 0, "n": 1}),
+        ("/children", {"id": 1, "n": 2}),
+        ("/message", {"id": -1}),
+        ("/message", {"id": 0, "at": -5}),
+        ("/search", {"q": "x" * 501}),
+        ("/search", {"q": "x", "limit": 51}),
+        ("/search", {"q": "x", "cursor": "not json"}),
+    ],
+)
+def test_invalid_requests_answer_a_fixed_code(client, home, path, params):
+    Log(home).add("hello")
+    Log(home).add("there", session="s2")
+    assert get(client, path, **params) == {"ok": False, "error": "invalid_argument"}
+
+
+def test_restricted_messages_are_refused(client, home):
+    Log(home).add("secret " + SENTINEL)
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET restricted=1 WHERE position=0")
+    assert get(client, "/message", id=0) == {"ok": False, "error": "restricted"}
+    hits = get(client, "/search", q=SENTINEL)
+    assert hits["results"] == [] and hits["restricted_skipped"] == 1
+
+
+def test_refused_and_older_stores_answer_without_paths(client, home):
+    Log(home).add("hello")
+    tree = home / "ariadne" / "tree.sqlite3"
+    with sqlite3.connect(tree) as conn:
+        conn.execute("PRAGMA user_version=2")
+    for path in ("/status", "/roots"):
+        assert get(client, path) == {"ok": False, "error": "not_ready"}
+    os.link(tree, home / "extra-link")  # a second hard link is refused before any read
+    for path in ("/status", "/roots"):
+        assert get(client, path) == {"ok": False, "error": "storage_refused"}
+
+
+def test_an_unexpected_failure_is_a_fixed_code(client, home, monkeypatch):
+    Log(home).add("hello")
+    explorer = sys.modules["_ariadne_ui_backend.explorer"]
+
+    def boom(store, **kwargs):
+        raise RuntimeError(f"{home} {SENTINEL}")
+
+    monkeypatch.setattr(explorer, "status", boom)
+    answer = get(client, "/status")
+    assert answer == {"ok": False, "error": "unavailable"}
