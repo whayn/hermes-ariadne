@@ -211,13 +211,16 @@ test('registers the chip, page, nav row, palette command and directive', () => {
 test('chip shows summary progress, import percent and a warning while a lane retries', () => {
   reset()
   const out = chipHtml()
-  assert.match(out, /ariadne 15\/19/)
-  assert.match(out, /import 83%/)
+  assert.match(out, /⚠ Memory · 1 retrying/)
   assert.match(out, /data-tone="warn"/)
   const tip = tipText(out)
-  assert.match(tip, /import 83%: share of imported messages that have their own line \(5 of 6\)/)
-  assert.match(tip, /RuntimeError ×1/)
-  assert.match(tip, /Next retry in 1h 0m/)
+  assert.match(tip, /10 of 11 messages summarized/)
+  assert.doesNotMatch(tip, /RuntimeError/)
+  assert.match(tip, /next automatic retry in 1h 0m/)
+  for (const lane of Object.values(state.fixtures.status.lanes)) lane.retrying = 0
+  assert.match(chipHtml(), /Memory · 90%/)
+  for (const lane of Object.values(state.fixtures.status.lanes)) lane.messages_built = lane.messages
+  assert.match(chipHtml(), /Memory · 99%/)
 })
 
 test('chip click opens the explorer and the chip is calm when everything is built', () => {
@@ -228,7 +231,7 @@ test('chip click opens the explorer and the chip is calm when everything is buil
   for (const lane of Object.values(state.fixtures.status.lanes)) Object.assign(lane, { up_to_date: true, retrying: 0, errors: {} })
   const out = chipHtml()
   assert.match(out, /data-tone="good"/)
-  assert.doesNotMatch(out, /import \d+%/)
+  assert.match(out, /✓ Memory/)
   assert.doesNotMatch(tipText(out), /Retrying/)
 })
 

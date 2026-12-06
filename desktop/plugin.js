@@ -45,16 +45,14 @@ const en = {
   name: 'Memory tree',
   openCommand: 'Ariadne: open memory tree',
   loading: 'Loading…',
-  chipName: 'ariadne',
-  chipProgress: (built, summaries) => `ariadne ${built}/${summaries}`,
-  chipImport: pct => `import ${pct}%`,
+  chipName: 'Memory',
+  chipProgress: pct => `Memory · ${pct}%`,
+  chipRetry: count => `⚠ Memory · ${count} retrying`,
+  chipDone: '✓ Memory',
   chipOpen: 'Click to open the memory tree.',
   chipOff: reason => `Ariadne memory is unavailable: ${reason}`,
-  tipSummaries: (built, summaries, messages) =>
-    `${built} of ${summaries} summary lines built, ${messages} messages archived`,
-  tipImport: (pct, built, messages) =>
-    `import ${pct}%: share of imported messages that have their own line (${built} of ${messages})`,
-  tipRetry: (errors, wait) => `Retrying after errors (${errors}). Next retry in ${wait}.`,
+  tipSummaries: (built, messages) => `${built} of ${messages} messages summarized`,
+  tipRetry: wait => `Summaries delayed · next automatic retry in ${wait} · search still works.`,
   unknownTime: 'an unknown time',
   error: {
     storage_refused: "Ariadne's storage folder was refused (permissions or links), so nothing is shown.",
@@ -354,25 +352,20 @@ function Chip() {
   }
 
   const lanes = Object.values(status.lanes || {})
-  const imported = status.lanes && status.lanes.import
-  const importing = Boolean(imported && !imported.up_to_date && num(imported.messages) > 0)
-  const importPct = imported ? pctOf(imported.messages_built, imported.messages) : 0
-  const retrying = lanes.some(l => num(l.retrying) > 0)
+  const built = lanes.reduce((sum, lane) => sum + num(lane.messages_built), 0)
+  const messages = lanes.reduce((sum, lane) => sum + num(lane.messages), 0)
+  const retrying = lanes.reduce((sum, lane) => sum + num(lane.retrying), 0)
   const retries = lanes.map(l => l.next_retry_in).filter(v => Number.isFinite(v))
-  const tone = retrying ? 'warn' : lanes.length > 0 && lanes.every(l => l.up_to_date) ? 'good' : 'muted'
+  const done = lanes.length > 0 && lanes.every(l => l.up_to_date)
+  const tone = retrying ? 'warn' : done ? 'good' : 'muted'
+  const percent = Math.min(99, pctOf(built, messages))
 
   const tip = h(
     'div',
     { className: 'flex flex-col gap-0.5' },
-    h('div', {}, t('tipSummaries', num(status.built), num(status.summaries), num(status.messages))),
-    importing && h('div', {}, t('tipImport', importPct, num(imported.messages_built), num(imported.messages))),
-    retrying &&
-      h(
-        'div',
-        {},
-        t('tipRetry', errorList(lanes) || t('noErrors'), retries.length ? dur(Math.min(...retries)) : t('unknownTime'))
-      ),
-    h('div', { className: MUTED }, t('chipOpen'))
+    h('div', {}, t('tipSummaries', built, messages)),
+    retrying > 0 && h('div', {}, t('tipRetry', retries.length ? dur(Math.min(...retries)) : t('unknownTime'))),
+    h('div', {}, t('chipOpen'))
   )
 
   return h(
@@ -382,8 +375,7 @@ function Chip() {
       'button',
       { className: cn(CHIP, MUTED), onClick: open, type: 'button' },
       h(StatusDot, { tone }),
-      h('span', {}, t('chipProgress', num(status.built), num(status.summaries))),
-      importing && h('span', {}, t('chipImport', importPct))
+      h('span', {}, retrying ? t('chipRetry', retrying) : done ? t('chipDone') : t('chipProgress', percent))
     )
   )
 }
