@@ -98,6 +98,32 @@ Tools:
   earlier reply. `retry` asks failed summaries now instead of waiting.
 - `ariadne_notes`, `ariadne_import_file` and `ariadne_import` (below).
 
+### Checking progress yourself
+
+The same progress is available without asking the model:
+
+- `/ariadne` (or `/ariadne status`) in any chat surface: CLI, TUI, desktop,
+  messaging;
+- `hermes ariadne status` in a terminal (`--json` for the counts), with
+  `-p <profile>` for a named profile.
+
+Both read the profile's tree from disk and write nothing: no lock file, no store
+creation, no upgrade of an older store (they say to try again after the next chat
+instead). Reading never calls a model. They report per lane: conversations,
+messages and messages built, lines built out of all lines, summaries being asked
+(`asking`: a call reserved, in flight or about to be recorded), summaries waiting
+to retry with their error types and the time until the next retry, and the
+logical summary calls so far (not billing). Imported conversations are also
+grouped by their import `source`, oldest first (at most 50 groups).
+
+What only the running engine knows is not in this report: whether a reserved call
+is actually in flight, a lane's pause after failures, messages it cannot read,
+and token usage. `ariadne_memory_status` in a chat has those. Browsing the tree,
+reading a message and search from outside the engine use the same read path and
+the same refusals as `ariadne_zoom` and `ariadne_search` (restricted messages are
+never shown). A read of the exact archive may create SQLite's private `-wal`/`-shm`
+companion files next to it, as the engine's own reads do; they hold no data.
+
 Recall of relevant notes remains. The v0.2 past-conversation index recall and
 `ariadne_conversations`, `ariadne_find` and `ariadne_rolling_page` are gone; the
 exact archive is reached through `ariadne_zoom` and `ariadne_search`. Hermes's

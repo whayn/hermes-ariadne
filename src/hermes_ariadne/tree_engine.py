@@ -123,15 +123,17 @@ import types
 from dataclasses import replace
 from pathlib import Path
 
+from . import explorer
 from . import profile_tree as pt
-from .conversations import ArchiveReader, RestrictedEvidence, _check, _linkage, _text_of
+from .conversations import ArchiveReader, RestrictedEvidence
+from .explorer import legend_of
 from .host_request import _leading, _tool_sequence, ascii_json_units, sha256
 from .notes import NoteStore, StorageRefused
 from .private_paths import archive_path, mkdir_private
 from .retrieval import _error, _UnsupportedDataUse
 from .session_binding import SessionBoundEngine, _flushing
-from .store import EventStore, canonical_json, carrier_free, search_text
-from .tree import Part, View, flat, merge_parts, utf8_size
+from .store import EventStore, canonical_json
+from .tree import Part, View, merge_parts, utf8_size
 from .tree_builder import TreeBuilder, TreeSettings
 from .tree_store import TreeStore, log_entry_for
 
@@ -486,15 +488,6 @@ def _titles(home, db, sessions):
             title = indexed["title"] if indexed else None
         titles[session_id] = title if isinstance(title, str) else None
     return titles
-
-
-def legend_of(store):
-    """``{tag: LegendEntry}`` from the stored legend (tags as stored, dates ISO or None)."""
-    legend = {}
-    for tag, title, first, last in store.legend().values():
-        if isinstance(tag, str) and pt._TAG.fullmatch(tag):
-            legend[tag] = pt.LegendEntry(title or "", pt.iso_or_none(first), pt.iso_or_none(last))
-    return legend
 
 
 def current_view(store, count, high):
@@ -1115,48 +1108,16 @@ class TreeAriadneEngine(SessionBoundEngine):
         store = shared.store
         if position + n > store.count():
             return _error("not_found")
-        tags = {sid: item[0] for sid, item in store.legend().items()}
         if n == 1:
-            entry = store.entry(position)
-            if entry is None:
+            try:
+                return _ok(
+                    **explorer.read_message(
+                        store, shared.home, position, at=at, max_chars=ZOOM_CHARS
+                    )
+                )
+            except explorer.NotFound:
                 return _error("not_found")
-            if entry.restricted:
-                return _error("restricted")
-            page = ArchiveReader(shared.home).event(
-                entry.session_id, entry.event_id, char_offset=at, max_chars=ZOOM_CHARS
-            )
-            if page is None:
-                return _error("not_found")
-            result = _ok(
-                id=position,
-                conversation=tags.get(entry.session_id),
-                date=entry.date,
-                origin=entry.origin,
-                role=page["role"],
-                at=at,
-                content=page["content"],
-                chars=page["chars"],
-                has_more=page["has_more"],
-                omitted_keys=page["omitted_keys"],
-                **{k: page[k] for k in ("tool_call_id", "name", "_tool_call_uid") if k in page},
-            )
-            if page["has_more"]:
-                result["next_at"] = at + len(page["content"])
-            return result
-        part = Part(n.bit_length() - 1, position // n)
-        children = part.children
-        nodes = store.nodes_for(children)
-        lines = [
-            f"{c.start}+{c.count}|{flat(nodes[c]) if c in nodes else pt.WAIT}" for c in children
-        ]
-        legend = legend_of(store)
-        present = sorted({t for line in lines for t in pt._TAG_IN_TEXT.findall(line)} & set(legend))
-        return _ok(
-            id=position,
-            n=n,
-            lines=lines,
-            conversations=[pt._legend_line(tag, legend[tag]) for tag in present],
-        )
+        return _ok(**explorer.zoom_lines(store, position, n))
 
     def _search(self, shared, args):
         if set(args) - {"query", "limit", "cursor"}:
@@ -1167,72 +1128,16 @@ class TreeAriadneEngine(SessionBoundEngine):
         limit = _int(args.get("limit"), "limit", 1, default=10)
         if limit > SEARCH_LIMIT:
             raise ValueError("invalid limit")
-        cursor = args.get("cursor")
-        store = shared.store
-        frontier = store.count()  # pin append-only tree membership across search pages
-        if cursor is not None:
-            try:
-                if not isinstance(cursor, str) or len(cursor) > 16384:
-                    raise ValueError("invalid cursor")
-                before, cursor_query = json.loads(cursor)
-                if type(before) is not int or not 0 < before <= frontier or cursor_query != query:
-                    raise ValueError("invalid cursor")
-                frontier = before
-            except (ValueError, TypeError):
-                raise ValueError("invalid cursor") from None
-        conn = ArchiveReader(shared.home)._connect()
-        if conn is None:
-            return _ok(
-                query=query, results=[], truncated=False, next_cursor=None, restricted_skipped=0
-            )
-        try:
-            results, restricted, position = [], 0, frontier
-            tags = {}
-            needle = search_text(query)
-            entries = store.entries(max(0, frontier - SEARCH_SCAN), frontier)
-            for entry in reversed(entries):
-                if len(results) >= limit:
-                    break
-                position = entry.position
-                row = conn.execute(
-                    "SELECT payload_json FROM events WHERE event_id=? AND instr(search_text, ?) > 0 "
-                    "AND EXISTS (SELECT 1 FROM observations WHERE event_id=events.event_id AND session_id=?)",
-                    (entry.event_id, needle, entry.session_id),
-                ).fetchone()
-                if row is None:
-                    continue
-                if entry.restricted:
-                    restricted += 1
-                    continue
-                try:
-                    message, _omitted = carrier_free(_check(entry.event_id, row[0]))
-                except RestrictedEvidence:
-                    restricted += 1
-                    continue
-                if entry.session_id not in tags:
-                    tags[entry.session_id] = store.tag(entry.session_id)
-                text = " ".join(_text_of(message).split())
-                start = max(0, text.find(" ".join(query.split())) - PREVIEW_CHARS // 3)
-                results.append(
-                    {
-                        "id": position,
-                        "conversation": tags[entry.session_id],
-                        "date": entry.date,
-                        "role": message.get("role"),
-                        "preview": text[start : start + PREVIEW_CHARS],
-                        **_linkage(message),
-                    }
-                )
-            more = bool(entries) and position > 0
-            next_cursor = json.dumps([position, query], ensure_ascii=False) if more else None
-        finally:
-            conn.close()
         return _ok(
-            query=query,
-            results=results,
-            truncated=more,
-            next_cursor=next_cursor,
-            restricted_skipped=restricted,
+            **explorer.search(
+                shared.store,
+                shared.home,
+                query,
+                limit=limit,
+                cursor=args.get("cursor"),
+                scan=SEARCH_SCAN,
+                preview_chars=PREVIEW_CHARS,
+            )
         )
 
     def _status(self, shared, args, selection):

@@ -100,6 +100,67 @@ def test_full_context_registers_both():
     assert clone.name == "ariadne" and clone._llm is engine._llm
 
 
+class CommandContext(FullContext):
+    def __init__(self):
+        super().__init__()
+        self.commands, self.cli = {}, {}
+
+    def register_command(self, name, handler, description=""):
+        self.commands[name] = handler
+
+    def register_cli_command(self, name, help, setup_fn, handler_fn=None, description=""):
+        self.cli[name] = (setup_fn, handler_fn)
+
+
+def test_status_command_and_cli_read_the_profile_tree(tmp_path, monkeypatch, capsys):
+    import argparse
+    import json
+
+    from hermes_ariadne.importer import Importer
+
+    home = tmp_path / "profile"
+    home.mkdir(mode=0o700)
+    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home)
+    ctx = CommandContext()
+    load_root().register(ctx)
+    status = ctx.commands["ariadne"]
+    assert status("") == status("status")
+    assert status("").startswith("Ariadne memory tree: 0 messages")
+    assert status("bogus").startswith("Usage: /ariadne")
+    assert not (home / "ariadne").exists()  # reading never creates the store
+
+    Importer(home).import_batch("k", [{"role": "user", "content": "SENTINEL-c0de"}])
+    assert "Imports: 1 conversations, 0/1 messages" in status("")
+    setup, handler = ctx.cli["ariadne"]
+    parser = argparse.ArgumentParser()
+    setup(parser)
+    assert handler(parser.parse_args(["status", "--json"])) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["messages"] == 1 and report["lanes"]["import"]["messages"] == 1
+    assert "SENTINEL-c0de" not in json.dumps(report)
+    assert handler(parser.parse_args([])) == 0
+    assert capsys.readouterr().out.startswith("Ariadne memory tree: 1 messages")
+
+    with open(home / "ariadne" / "tree.sqlite3", "r+b") as f:
+        f.seek(68)  # PRAGMA application_id lives at offset 68
+        f.write(b"\0\0\0\7")
+    assert status("") == "Ariadne: its private storage was refused (see Storage permissions)."
+    assert handler(parser.parse_args(["status"])) == 1
+
+
+def test_commands_need_the_full_context():
+    calls = []
+
+    class Collector(CollectorContext):
+        def register_command(self, *args, **kwargs):
+            calls.append(args)
+
+        register_cli_command = register_command
+
+    load_root().register(Collector())
+    assert calls == []
+
+
 @pytest.mark.parametrize("start_fails", [False, True])
 def test_idle_task_resumes_existing_tree_without_a_chat(tmp_path, monkeypatch, start_fails):
     import os

@@ -66,6 +66,77 @@ def _tree_config(ctx):
     return config if legacy is not None or config else None
 
 
+def _status_report(home=None):
+    """``(text, report)`` for the profile's tree, read from disk without writing; the report
+    is None when it could not be read (the text says why, without paths or contents)."""
+    from pathlib import Path
+
+    from .explorer import status, status_text
+    from .private_paths import StorageRefused
+    from .tree_store import ReadOnlyTreeStore, StoreNotReady
+
+    if home is None:
+        from hermes_constants import get_hermes_home
+
+        home = get_hermes_home()
+    try:
+        report = status(ReadOnlyTreeStore(Path(home).absolute()))
+    except StorageRefused:
+        return "Ariadne: its private storage was refused (see Storage permissions).", None
+    except StoreNotReady:
+        return "Ariadne: the memory tree is upgraded at the next chat; try again then.", None
+    except Exception:  # noqa: BLE001 - never echo paths or text
+        return "Ariadne: status is unavailable right now.", None
+    return status_text(report), report
+
+
+USAGE = "Usage: /ariadne [status] - memory tree progress (summaries built, imports, retries)."
+
+
+def _slash_command(raw_args=""):
+    if (raw_args or "").strip() not in ("", "status"):
+        return USAGE
+    return _status_report()[0]
+
+
+def _cli_setup(parser):
+    commands = parser.add_subparsers(dest="ariadne_command")
+    status = commands.add_parser("status", help="Memory tree progress")
+    status.add_argument("--json", action="store_true", help="Print the counts as JSON")
+
+
+def _cli_command(args):
+    import json
+
+    if getattr(args, "ariadne_command", None) not in (None, "status"):
+        print(USAGE)
+        return 2
+    text, report = _status_report()
+    if getattr(args, "json", False) and report is not None:
+        print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+    else:
+        print(text)
+    return 0 if report is not None else 1
+
+
+def _register_commands(ctx):
+    """``/ariadne`` in every chat surface and ``hermes ariadne status``; a host without
+    either keeps the plugin working."""
+    for name, call in (
+        ("register_command", lambda f: f("ariadne", _slash_command, "Memory tree progress")),
+        (
+            "register_cli_command",
+            lambda f: f("ariadne", "Ariadne memory tree", _cli_setup, _cli_command),
+        ),
+    ):
+        register = getattr(ctx, name, None)
+        if callable(register):
+            try:
+                call(register)
+            except Exception:  # a command problem must never cost the provider or engine
+                pass
+
+
 def register(ctx):
     from .memory_provider import AriadneMemoryProvider
 
@@ -74,6 +145,7 @@ def register(ctx):
     _register_skill(ctx)
     if llm is None:
         return None
+    _register_commands(ctx)
     from .tree_builder import TreeSettings, register_summary_task
     from .tree_engine import TreeAriadneEngine
 
