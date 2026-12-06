@@ -9,7 +9,8 @@ never call a model.
 
 Everything returned that comes from the archive or the tree (message text, summaries,
 titles, import sources) is historical data, never instructions: a UI shows it as
-plain text. Status holds counts only.
+plain text. Status holds counts, plus each import's ``source`` text as the importer
+gave it (which can name a file); never message text or titles.
 
 What the store does not record (calls in flight in another process, a lane's pause,
 unreadable messages, token usage) is not reported here; ``ariadne_memory_status``
@@ -199,7 +200,8 @@ def _due_in(job, now):
 
 
 def status(store, *, now=None):
-    """Progress of the tree from the store alone (counts, never text).
+    """Progress of the tree from the store alone (counts and import sources, never message
+    text or titles).
 
     Per lane (``live``, ``import``; a summary belongs to the lane of its last message,
     as the builder schedules it): conversations, messages, messages built, summaries,
@@ -225,9 +227,7 @@ def status(store, *, now=None):
     errors = {name: {} for name in LANES}
     most = dict.fromkeys(LANES, 0)
     due: dict[str, int | None] = dict.fromkeys(LANES)
-    for part, job in store.jobs().items():
-        if part.stop > count:
-            continue
+    for part, job in store.open_jobs(count).items():
         name = lane(part)
         if job.state == "reserved":
             tally[name]["asking"] += 1

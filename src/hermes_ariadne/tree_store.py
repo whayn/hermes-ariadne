@@ -726,6 +726,23 @@ class TreeStore:
                 )
             ]
 
+    def open_jobs(self, count):
+        """``{Part: Job}`` of the ``reserved`` and ``uncertain`` jobs inside the first
+        ``count`` positions: what status needs, without reading every finished job."""
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return MappingProxyType({})
+            return MappingProxyType(
+                {
+                    Part(level, idx): Job(*rest)
+                    for level, idx, *rest in conn.execute(
+                        f"SELECT {_JOB_COLUMNS} FROM jobs WHERE state IN ('reserved', 'uncertain') "
+                        "AND ((idx + 1) << level) <= ?",
+                        (count,),
+                    )
+                }
+            )
+
     def jobs_for(self, parts):
         """Read-only ``{Part: Job}`` of the jobs among ``parts`` (one snapshot)."""
         wanted = sorted({_part(part) for part in parts}, key=lambda p: (p.level, p.index))

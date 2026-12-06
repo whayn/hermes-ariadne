@@ -126,6 +126,39 @@ def test_foreign_and_linked_stores_are_refused(home, log):
         explorer.status(ro(home))
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["hardlink", "home_parent", "ariadne_dir", "store_link", "journal_link", "fifo", "newer"],
+)
+def test_unsafe_storage_is_refused_before_any_read(home, log, tmp_path, case):
+    log.add("hello")
+    tree = home / "ariadne" / "tree.sqlite3"
+    reader = ro(home)
+    if case == "hardlink":
+        os.link(tree, tmp_path / "other")
+    elif case == "home_parent":
+        (tmp_path / "via").symlink_to(tmp_path, target_is_directory=True)
+        reader = ro(tmp_path / "via" / "home")
+    elif case == "ariadne_dir":
+        (tmp_path / "h2").mkdir(mode=0o700)
+        os.rename(home / "ariadne", tmp_path / "h2" / "ariadne")
+        (home / "ariadne").symlink_to(tmp_path / "h2" / "ariadne", target_is_directory=True)
+    elif case == "store_link":  # a link to a VALID store: only admission can refuse it
+        os.rename(tree, tmp_path / "real.sqlite3")
+        tree.symlink_to(tmp_path / "real.sqlite3")
+    elif case == "journal_link":
+        (tmp_path / "j").write_bytes(b"")
+        Path(str(tree) + "-journal").symlink_to(tmp_path / "j")
+    elif case == "fifo":
+        tree.unlink()
+        os.mkfifo(tree, 0o600)
+    elif case == "newer":
+        with sqlite3.connect(tree) as conn:
+            conn.execute("PRAGMA user_version=99")
+    with pytest.raises(StorageRefused):
+        explorer.status(reader)
+
+
 def test_a_relative_home_is_refused(home, log, monkeypatch):
     log.add("hello")
     monkeypatch.chdir(home.parent)
@@ -190,6 +223,22 @@ def test_a_line_spanning_both_lanes_counts_in_the_lane_of_its_last_message(home,
     assert lanes["import"]["built"] == 2 and lanes["import"]["summaries"] == 2
     assert lanes["live"]["retrying"] == 1 and lanes["live"]["asking"] == 1
     assert lanes["import"]["retrying"] == lanes["import"]["asking"] == 0
+
+
+def test_status_reads_only_open_jobs_inside_its_frontier(home, log):
+    for text in "abcd":
+        log.add(long(text))
+    store = TreeStore(home)
+    for idx in range(4):
+        store.reserve(Part(0, idx), 1, "o", max_jobs=0, max_total_bytes=0)
+    store.finish(Part(0, 0), "done", owner="o", attempt=1)
+    store.mark(Part(0, 1), "refused", None, owner="o", attempt=1)
+    store.mark(Part(0, 2), "uncertain", None, owner="o", attempt=1)
+    store.mark(Part(0, 3), "uncertain", None, owner="o", attempt=1)
+    store.retry([Part(0, 3)])  # armed
+    store.reserve(Part(1, 1), 1, "o", max_jobs=0, max_total_bytes=0)  # covers positions 2-3
+    assert set(ro(home).open_jobs(4)) == {Part(0, 2), Part(1, 1)}
+    assert set(ro(home).open_jobs(3)) == {Part(0, 2)}  # a part past the frontier waits
 
 
 def test_status_reports_reserved_calls_as_asking_and_counts_calls(home, log):

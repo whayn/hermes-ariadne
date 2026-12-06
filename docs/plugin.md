@@ -107,14 +107,16 @@ The same progress is available without asking the model:
 - `hermes ariadne status` in a terminal (`--json` for the counts), with
   `-p <profile>` for a named profile.
 
-Both read the profile's tree from disk and write nothing: no lock file, no store
+Both read the profile's tree from disk without changing it: no lock file, no store
 creation, no upgrade of an older store (they say to try again after the next chat
-instead). Reading never calls a model. They report per lane: conversations,
+instead). Like the engine, they reset Ariadne's directory and files to private
+permissions (0700/0600) if those drifted. Reading never calls a model. They report per lane: conversations,
 messages and messages built, lines built out of all lines, summaries being asked
 (`asking`: a call reserved, in flight or about to be recorded), summaries waiting
 to retry with their error types and the time until the next retry, and the
 logical summary calls so far (not billing). Imported conversations are also
-grouped by their import `source`, oldest first (at most 50 groups).
+grouped by their import `source`, oldest first (at most 50 groups); `--json` shows
+that source text as the importer recorded it, which can include a file name or path.
 
 What only the running engine knows is not in this report: whether a reserved call
 is actually in flight, a lane's pause after failures, messages it cannot read,
