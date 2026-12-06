@@ -301,6 +301,41 @@ which the engine needs to write summaries, so the plugin must be enabled there
 too. `plugin.yaml` declares `kind: standalone` for the same reason: without it,
 Hermes classifies the plugin as memory-only and never loads it generally.
 
+### The memory tree in the desktop app and webapp
+
+The plugin ships a UI for the Hermes desktop app and the browser-hosted webapp:
+
+- a status bar chip (`ariadne 47/416`, plus `import 4%` while an import is not
+  summarized yet; an orange dot while summaries wait to retry, with the error
+  types and next retry in its tooltip). Clicking it opens the explorer;
+- a **Memory tree** page (sidebar row, and "Ariadne: open memory tree" in ⌘K):
+  progress per lane and per import source, the tree from its top lines down to
+  any exact message, each line marked built, kept verbatim, being summarized,
+  retrying, queued or not summarized yet, and exact-word search;
+- a notification when every imported message has its own line;
+- `::ariadne-node{id="12" n="4"}` on its own line in an assistant message
+  renders a link to that line of the tree. The model is not told about it yet.
+
+It has two halves. `dashboard/plugin_api.py` is the read-only backend, served by
+Hermes's web server at `/api/plugins/ariadne/` behind Hermes's own sign-in, for
+the profile the app is connected to. It needs the plugin in `plugins.enabled`
+(the `enable` step above) and reads the tree like `hermes ariadne status`. It
+adds no tab to the web admin dashboard. `desktop/plugin.js` is the UI. Hermes
+copies it into the app's plugin folder, where it is **off until you turn it on**
+in Capabilities → Plugins (search `ariadne`; the card by Git is this plugin). Where it comes from depends
+on where the app runs:
+
+| App | How the UI arrives |
+|---|---|
+| Desktop app on the machine that runs Hermes | Copied from the installed plugin automatically |
+| Webapp (`hermes webapp`) | Served from the Hermes machine automatically |
+| Desktop app connected to a remote Hermes | Not copied: the app loads plugins from its own disk. Copy `desktop/plugin.js` to `<local hermes home>/desktop-plugins/ariadne/plugin.js` on that computer, or use the webapp |
+
+Everything the UI shows from the archive (summaries, messages, titles, import
+sources) is displayed as plain text, never as markdown or HTML. Restricted
+messages are not shown. The UI polls status every 10 seconds (5 while summaries
+are being built) and loads lines only when you open them.
+
 ## How it plugs into Hermes
 
 Hermes calls the same `register(ctx)` from three loaders (checked against the
