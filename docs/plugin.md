@@ -124,7 +124,9 @@ and token usage. `ariadne_memory_status` in a chat has those. Browsing the tree,
 reading a message and search from outside the engine use the same read path and
 the same refusals as `ariadne_zoom` and `ariadne_search` (restricted messages are
 never shown). A read of the exact archive may create SQLite's private `-wal`/`-shm`
-companion files next to it, as the engine's own reads do; they hold no data.
+companion files next to it, as the engine's own reads do. They are private (0600) like the
+archive, and while Hermes is writing, the `-wal` file holds archive data not yet
+copied into the main file.
 
 Recall of relevant notes remains. The v0.2 past-conversation index recall and
 `ariadne_conversations`, `ariadne_find` and `ariadne_rolling_page` are gone; the

@@ -90,7 +90,7 @@ def test_readers_write_nothing_to_existing_stores(home, log):
     every_reader(home)
     after = snapshot(home)
     # Reading the WAL archive may create SQLite's -wal/-shm companions, as the engine's
-    # own zoom/search do; they are private and hold no data. Nothing else changes.
+    # own zoom/search do; they are private (created empty here). Nothing else changes.
     companions = {"ariadne", "ariadne/events.sqlite3-wal", "ariadne/events.sqlite3-shm"}
     assert {k: v for k, v in after.items() if k not in companions} == {
         k: v for k, v in before.items() if k not in companions
