@@ -85,7 +85,10 @@ def _status_report(home=None):
         return "Ariadne: its private storage was refused (see Storage permissions).", None
     except StoreNotReady:
         return "Ariadne: the memory tree is upgraded at the next chat; try again then.", None
-    except Exception:  # noqa: BLE001 - never echo paths or text
+    except Exception as exc:  # noqa: BLE001 - never echo paths or text
+        import logging
+
+        logging.getLogger(__name__).warning("ariadne: status unavailable (%s)", type(exc).__name__)
         return "Ariadne: status is unavailable right now.", None
     return status_text(report), report
 
@@ -133,8 +136,12 @@ def _register_commands(ctx):
         if callable(register):
             try:
                 call(register)
-            except Exception:  # a command problem must never cost the provider or engine
-                pass
+            except Exception as exc:  # a command problem must never cost the provider or engine
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "ariadne: %s failed (%s)", name, type(exc).__name__
+                )
 
 
 def register(ctx):

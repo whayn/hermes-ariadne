@@ -349,6 +349,55 @@ def test_lines_carry_their_build_state(home, log):
     assert pending["state"] == "waiting"
 
 
+class FinishingStore(ReadOnlyTreeStore):
+    """Finishes ``part``'s reserved call right after the first node or job read, as the
+    builder can between two reads of one report."""
+
+    def __init__(self, home, part):
+        super().__init__(home)
+        self.part, self.pending = part, True
+
+    def _finish(self):
+        if self.pending:
+            self.pending = False
+            TreeStore(self.home).finish(self.part, "fresh summary", owner="o", attempt=1)
+
+    def nodes_for(self, parts):
+        try:
+            return super().nodes_for(parts)
+        finally:
+            self._finish()
+
+    def jobs_for(self, parts):
+        try:
+            return super().jobs_for(parts)
+        finally:
+            self._finish()
+
+    def lane_node_counts(self, count):
+        try:
+            return super().lane_node_counts(count)
+        finally:
+            self._finish()
+
+    def open_jobs(self, count):
+        try:
+            return super().open_jobs(count)
+        finally:
+            self._finish()
+
+
+def test_a_summary_finishing_mid_read_is_never_shown_as_waiting(home, log):
+    log.add(long("a"))
+    log.add(long("b"))
+    TreeStore(home).reserve(Part(0, 0), 1, "o", max_jobs=0, max_total_bytes=0)
+    first, _ = explorer.children(FinishingStore(home, Part(0, 0)), 0, 2)["lines"]
+    assert first["state"] in ("asking", "built")
+    TreeStore(home).reserve(Part(0, 1), 1, "o", max_jobs=0, max_total_bytes=0)
+    live = explorer.status(FinishingStore(home, Part(0, 1)))["lanes"]["live"]
+    assert live["built"] + live["asking"] >= 2  # in flight or built, never only waiting
+
+
 def test_children_refuse_messages_lines_off_the_tree_and_unknown_ranges(home, log):
     for i in range(4):
         log.add(f"m{i}")

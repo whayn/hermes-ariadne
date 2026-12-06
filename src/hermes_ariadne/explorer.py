@@ -220,6 +220,9 @@ def status(store, *, now=None):
     totals = lane_totals(origins)
     conversations = store.session_counts(count)
     tally = {name: dict.fromkeys(("built", "leaves", "asking", "retrying"), 0) for name in LANES}
+    # Open jobs before built nodes, as in ``_lines``: a call finishing in between counts as
+    # asking and built, never as waiting.
+    jobs = store.open_jobs(count)
     for (origin, leaf), built in store.lane_node_counts(count).items():
         counts = tally["import" if origin == "import" else "live"]
         counts["built"] += built
@@ -227,7 +230,7 @@ def status(store, *, now=None):
     errors = {name: {} for name in LANES}
     most = dict.fromkeys(LANES, 0)
     due: dict[str, int | None] = dict.fromkeys(LANES)
-    for part, job in store.open_jobs(count).items():
+    for part, job in jobs.items():
         name = lane(part)
         if job.state == "reserved":
             tally[name]["asking"] += 1
@@ -300,8 +303,10 @@ def _line(part, nodes, jobs, now):
 
 
 def _lines(store, parts, now):
-    nodes = store.nodes_for(parts)
+    # Jobs before nodes: a call that finishes between the two reads shows as built (or
+    # still asking), never as waiting.
     jobs = store.jobs_for(parts)
+    nodes = store.nodes_for(parts)
     lines = [_line(part, nodes, jobs, now) for part in parts]
     texts = [line["text"] for line in lines if line["text"]]
     return lines, _legend(store, texts)
