@@ -16,6 +16,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from test_explorer import snapshot  # noqa: E402
 from test_tree_builder import Log  # noqa: E402
 
+from hermes_ariadne.tree import Part  # noqa: E402
+from hermes_ariadne.tree_store import TreeStore  # noqa: E402
+
 SENTINEL = "SENTINEL-b4ck"
 
 
@@ -151,3 +154,41 @@ def test_an_unexpected_failure_is_a_fixed_code(client, home, monkeypatch):
     monkeypatch.setattr(explorer, "status", boom)
     answer = get(client, "/status")
     assert answer == {"ok": False, "error": "unavailable"}
+
+
+def post(client, path):
+    response = client.post("/api/plugins/ariadne" + path)
+    assert response.status_code == 200
+    return response.json()
+
+
+def failed_job(home):
+    log = Log(home)
+    for i in range(2):
+        log.add(f"m{i}")
+    store = TreeStore(home)
+    attempt = store.reserve(Part(0, 0), 1, "o", max_jobs=0, max_total_bytes=0)
+    store.mark(Part(0, 0), "uncertain", "Boom", owner="o", attempt=attempt, schedule=lambda f: 1e12)
+    return store
+
+
+def test_retry_without_a_builder_here_answers_not_running_and_writes_nothing(client, home):
+    failed_job(home)
+    before = sorted((p, p.stat().st_mtime_ns) for p in (home / "ariadne").iterdir())
+    assert post(client, "/retry") == {"ok": False, "error": "not_running"}
+    assert sorted((p, p.stat().st_mtime_ns) for p in (home / "ariadne").iterdir()) == before
+
+
+def test_retry_asks_the_running_builder_to_retry_now(client, home):
+    from hermes_ariadne import tree_engine
+    from hermes_ariadne.tree_builder import TreeSettings
+
+    store = failed_job(home)
+    tree_engine._shared(home, None, TreeSettings(), False)
+    try:
+        answer = post(client, "/retry")  # a builder without background work is not woken
+        assert answer == {"ok": True, "rearmed": 1, "woken": False}
+        job = store.jobs()[Part(0, 0)]
+        assert (job.state, job.failures, job.retry_at) == ("armed", 0, None)
+    finally:
+        tree_engine._reset_registry()

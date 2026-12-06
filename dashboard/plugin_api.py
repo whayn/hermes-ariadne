@@ -1,11 +1,15 @@
-"""Ariadne's UI backend: read-only memory tree endpoints under ``/api/plugins/ariadne/``.
+"""Ariadne's UI backend: memory tree endpoints under ``/api/plugins/ariadne/``.
 
 Hermes's web server imports this file for the desktop app and the webapp (``ctx.rest``
 in ``desktop/plugin.js``) once the plugin is in ``plugins.enabled``; requests are behind
 Hermes's own sign-in and scoped to the profile they act for. Every endpoint reads the
 profile's tree and archive through ``explorer`` with ``ReadOnlyTreeStore``: the same
 private-storage admission as the engine on every request, no writes, no locks the
-builder waits on beyond one short read, never a model call.
+builder waits on beyond one short read, never a model call. The one exception is
+``POST /retry``: it asks this process's running builder to retry failed summaries now,
+exactly as ``ariadne_memory_status`` with ``action=retry`` does (each retry may cost a
+model call, reserved and counted like any other); without a builder here it changes
+nothing.
 
 Answers are JSON ``{"ok": true, ...}`` or ``{"ok": false, "error": <code>}`` with fixed
 codes only (never paths or exception text). Summaries, messages, titles and sources
@@ -121,3 +125,20 @@ def search(q: str, limit: int = 20, cursor: str | None = None):
         )
 
     return _answer(read)
+
+
+@router.post("/retry")
+def retry():
+    """Retry failed summaries now through the builder running in this process."""
+    try:
+        tree_engine = _module("tree_engine")
+        entry = tree_engine.shared_home(_home())
+        if entry is None:
+            return {"ok": False, "error": "not_running"}
+        rearmed = entry.builder.retry()
+        woken = entry.kick()
+    except _module("private_paths").StorageRefused:
+        return {"ok": False, "error": "storage_refused"}
+    except Exception:  # noqa: BLE001 - never echo paths or text
+        return {"ok": False, "error": "unavailable"}
+    return {"ok": True, "rearmed": len(rearmed), "woken": woken}

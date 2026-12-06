@@ -328,11 +328,15 @@ def test_lines_carry_their_build_state(home, log):
     attempt = store.reserve(Part(1, 0), 1, "o", max_jobs=0, max_total_bytes=0)
     store.finish(Part(1, 0), "pair", owner="o", attempt=attempt)
 
+    span = {"first": DATE, "last": DATE, "imported": 0}
+
     def states(position, n):
         return explorer.children(ro(home), position, n, now=100.0)["lines"]
 
     first, second = states(0, 2)
-    assert first == {"id": 0, "n": 1, "text": "first line", "state": "built", "called": False}
+    assert first == {
+        "id": 0, "n": 1, "text": "first line", "state": "built", "called": False, **span
+    }  # fmt: skip
     assert second["text"] == "second" and second["called"] is False
     asking, waiting = states(2, 2)
     assert asking["state"] == "asking" and asking["text"] is None
@@ -340,12 +344,12 @@ def test_lines_carry_their_build_state(home, log):
     retrying, _ = states(4, 2)
     assert retrying == {
         "id": 4, "n": 1, "text": None, "state": "retrying",
-        "failures": 1, "error": "Boom", "retry_in": 60,
+        "failures": 1, "error": "Boom", "retry_in": 60, **span,
     }  # fmt: skip
     queued, _ = states(6, 2)
     assert queued["state"] == "queued"
     pair, pending = states(0, 4)
-    assert pair == {"id": 0, "n": 2, "text": "pair", "state": "built", "called": True}
+    assert pair == {"id": 0, "n": 2, "text": "pair", "state": "built", "called": True, **span}
     assert pending["state"] == "waiting"
 
 
@@ -385,6 +389,21 @@ class FinishingStore(ReadOnlyTreeStore):
             return super().open_jobs(count)
         finally:
             self._finish()
+
+
+def test_lines_name_their_dates_and_how_many_of_their_messages_are_imported(home, log):
+    for i in range(5):
+        log.add(f"m{i}", session=f"s{i}", origin="import" if i < 3 else "live")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        # log order is not date order: an import keeps its own, older dates
+        for i, date in enumerate(["2026-03-02", "2026-01-02", "2026-02-02", "2026-04-02", None]):
+            conn.execute("UPDATE log SET date=? WHERE position=?", (date, i))
+    (block, single) = explorer.roots(ro(home))["lines"]
+    assert (block["first"], block["last"], block["imported"]) == ("2026-01-02", "2026-04-02", 3)
+    assert (single["first"], single["last"], single["imported"]) == (None, None, 0)
+    left, right = explorer.children(ro(home), 0, 4)["lines"]
+    assert (left["imported"], right["imported"]) == (2, 1)
+    assert (left["first"], left["last"]) == ("2026-01-02", "2026-03-02")
 
 
 def test_a_summary_finishing_mid_read_is_never_shown_as_waiting(home, log):
@@ -461,3 +480,17 @@ def test_search_from_the_read_only_store_finds_exact_words(home, log):
     )
     (hit,) = result["results"]
     assert hit["id"] == 1 and SENTINEL in hit["preview"] and not result["truncated"]
+
+
+def test_search_hits_and_messages_name_their_conversation_and_lane(home, log):
+    from hermes_ariadne.importer import Importer
+
+    Importer(home).import_batch(
+        "k", [{"role": "user", "content": "trip " + SENTINEL}], title="Trip"
+    )
+    hit = explorer.search(
+        ro(home), home, SENTINEL, limit=5, cursor=None, scan=100, preview_chars=50
+    )["results"][0]
+    assert (hit["title"], hit["origin"]) == ("Trip", "import")
+    page = explorer.read_message(ro(home), home, hit["id"], at=0, max_chars=100)
+    assert page["title"] == "Trip"

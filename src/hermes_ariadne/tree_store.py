@@ -692,6 +692,25 @@ class TreeStore:
                 )
             }
 
+    def spans(self, parts):
+        """``{part: (earliest date, latest date, imported messages)}`` for parts inside the
+        log, in one snapshot. Log order is not date order (imports keep their own dates);
+        dates are the stored ISO text, None when none is known."""
+        parts = [_part(part) for part in parts]
+        found = {}
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return found
+            for part in parts:
+                rows, earliest, latest, imported = conn.execute(
+                    "SELECT count(*), min(date), max(date), "
+                    "coalesce(sum(origin='import'), 0) FROM log WHERE position>=? AND position<?",
+                    (part.start, part.stop),
+                ).fetchone()
+                if rows == part.count:
+                    found[part] = (earliest, latest, imported)
+        return found
+
     def origins(self, count):
         """``bytes`` with 1 at each of the first ``count`` positions that is an import."""
         with self._connect(write=False) as conn:

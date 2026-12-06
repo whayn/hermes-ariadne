@@ -90,7 +90,7 @@ def read_message(store, home, position, *, at, max_chars):
         raise NotFound(position)
     if entry.restricted:
         raise RestrictedEvidence("archived record is restricted")
-    tags = {sid: item[0] for sid, item in store.legend().items()}
+    tag, title = store.legend().get(entry.session_id, (None, None))[:2]
     page = ArchiveReader(home).event(
         entry.session_id, entry.event_id, char_offset=at, max_chars=max_chars
     )
@@ -98,7 +98,8 @@ def read_message(store, home, position, *, at, max_chars):
         raise NotFound(position)
     result = dict(
         id=position,
-        conversation=tags.get(entry.session_id),
+        conversation=tag,
+        title=title or None,
         date=entry.date,
         origin=entry.origin,
         role=page["role"],
@@ -143,7 +144,7 @@ def search(store, home, query, *, limit, cursor, scan, preview_chars):
         )
     try:
         results, restricted, position = [], 0, frontier
-        tags = {}
+        legend = store.legend()
         needle = search_text(query)
         entries = store.entries(max(0, frontier - scan), frontier)
         for entry in reversed(entries):
@@ -165,14 +166,15 @@ def search(store, home, query, *, limit, cursor, scan, preview_chars):
             except RestrictedEvidence:
                 restricted += 1
                 continue
-            if entry.session_id not in tags:
-                tags[entry.session_id] = store.tag(entry.session_id)
+            tag, title = legend.get(entry.session_id, (None, None))[:2]
             text = " ".join(_text_of(message).split())
             start = max(0, text.find(" ".join(query.split())) - preview_chars // 3)
             results.append(
                 {
                     "id": position,
-                    "conversation": tags[entry.session_id],
+                    "conversation": tag,
+                    "title": title or None,
+                    "origin": entry.origin,
                     "date": entry.date,
                     "role": message.get("role"),
                     "preview": text[start : start + preview_chars],
@@ -281,10 +283,20 @@ def status(store, *, now=None):
 # -- browsing ----------------------------------------------------------------------------
 
 
-def _line(part, nodes, jobs, now):
+def _line(part, nodes, jobs, spans, now):
     """One line of the tree with its build state (``built``, ``asking``, ``retrying``,
-    ``queued`` for a re-armed retry, else ``waiting``)."""
-    line = {"id": part.start, "n": part.count, "text": None, "state": "waiting"}
+    ``queued`` for a re-armed retry, else ``waiting``), the dates of its first and last
+    message and how many of its messages are imported."""
+    first, last, imported = spans.get(part, (None, None, 0))
+    line = {
+        "id": part.start,
+        "n": part.count,
+        "text": None,
+        "state": "waiting",
+        "first": first,
+        "last": last,
+        "imported": imported,
+    }
     job = jobs.get(part)
     if part in nodes:
         line.update(text=flat(nodes[part]), state="built", called=job is not None)
@@ -307,7 +319,8 @@ def _lines(store, parts, now):
     # still asking), never as waiting.
     jobs = store.jobs_for(parts)
     nodes = store.nodes_for(parts)
-    lines = [_line(part, nodes, jobs, now) for part in parts]
+    spans = store.spans(parts)
+    lines = [_line(part, nodes, jobs, spans, now) for part in parts]
     texts = [line["text"] for line in lines if line["text"]]
     return lines, _legend(store, texts)
 
