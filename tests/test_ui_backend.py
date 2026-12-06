@@ -20,10 +20,16 @@ SENTINEL = "SENTINEL-b4ck"
 
 
 def load_api():
-    """Import the file the way Hermes does (``plugin_isolation.import_user_code``)."""
-    from hermes_cli.plugin_isolation import import_user_code
+    """Import the file the way Hermes's web server does (``spec_from_file_location`` under
+    ``hermes_dashboard_plugin_<name>``, registered while its body runs)."""
+    import importlib.util
 
-    return import_user_code(ROOT / "dashboard" / "plugin_api.py", "hermes_dashboard_plugin_ariadne")
+    name = "hermes_dashboard_plugin_ariadne"
+    spec = importlib.util.spec_from_file_location(name, ROOT / "dashboard" / "plugin_api.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.fixture
