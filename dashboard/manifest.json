@@ -8,6 +8,6 @@
     "path": "/ariadne",
     "hidden": true
   },
-  "entry": "dist/index.js",
+  "entry": "index.js",
   "api": "plugin_api.py"
 }
