@@ -39,6 +39,8 @@ const POLL_BUSY_MS = 5_000
 const ERROR_CODES = ['storage_refused', 'not_ready', 'not_found', 'restricted', 'invalid_argument', 'unavailable']
 const STALE_ERRORS = ['unreachable', 'unavailable', 'unexpected']
 const MAX_ROW_N = 2 ** 40
+const PREVIEW_CHARS = 160 // the backend cuts a preview here
+const WATCH_MS = 120_000 // how long Retry now watches for the outcome
 
 // Text colours come from the app theme; captions use the secondary ramp (the tertiary one is too faint).
 const MUTED = 'text-(--ui-text-secondary)'
@@ -54,20 +56,25 @@ const en = {
   loading: 'Loading…',
   chipName: 'Memory',
   chipProgress: pct => `Memory · ${pct}%`,
-  chipRetry: count => `⚠ Memory · ${count} retrying`,
-  chipDone: '✓ Memory',
+  chipRetry: count => `Memory · ${count} retrying`,
+  chipDone: 'Memory',
   chipOpen: 'Click to open the memory tree.',
   chipOff: reason => `Ariadne memory is unavailable: ${reason}`,
   tipSummaries: (built, messages) => `${built} of ${messages} messages summarized`,
   tipRetry: when => `Summaries delayed · next automatic retry ${when} · search still works.`,
-  unknownTime: 'a while',
+  whenIn: wait => `in ${wait}`,
+  whenInAt: (wait, clock) => `in ${wait} (at ${clock})`,
+  whenOverdue: clock => `was due at ${clock} · waiting for Hermes to resume building`,
+  whenOverdueNoTime: 'is overdue · waiting for Hermes to resume building',
+  whenUnknown: 'at an unknown time',
+  unknownTime: 'an unknown time',
   error: {
     storage_refused: "Ariadne's storage folder was refused (permissions or links), so nothing is shown.",
     not_ready: 'No memory tree yet: Ariadne has not archived any chat in this profile.',
     not_found: 'That message or line was not found.',
     restricted: 'This message is restricted and is not shown.',
     invalid_argument: 'The request was not valid.',
-    unavailable: 'Ariadne could not read its memory tree. It will try again shortly.',
+    unavailable: 'Ariadne could not read its memory tree. It tries again on the next refresh.',
     unreachable:
       'The Ariadne backend does not answer. Enable the ariadne plugin in Hermes (plugins.enabled) and restart.',
     unexpected: 'Ariadne answered something unexpected.'
@@ -87,14 +94,27 @@ const en = {
   retryOk: count => (count === 1 ? 'Retrying 1 summary now' : `Retrying ${count} summaries now`),
   retryNothing: 'Nothing to retry',
   retryNotRunning: when => `Retry now needs Hermes running here; it retries automatically ${when}`,
+  retryNotRunningLate: when => `Retry now needs Hermes running here; the next automatic retry ${when}`,
+  retriedAll: count => `Retried ${count} — all summarized`,
+  retriedSome: (count, failing) => `Retried ${count} — ${failing} still failing`,
   retryError: {
     storage_refused: "Retry was refused: Ariadne's storage folder failed its checks.",
     unavailable: "Couldn't ask for a retry. It retries automatically.",
     other: 'Retry did not work. It retries automatically.'
   },
   errorDetails: 'Error details',
-  errorLine: (type, status, count) => (status ? `${type} · HTTP ${status} ×${count}` : `${type} ×${count}`),
-  errorMost: count => `Most failed attempts on one line: ${count}`,
+  errorLine: (type, status, meaning, count) =>
+    status ? `${type} · HTTP ${status}${meaning ? ` (${meaning})` : ''} ×${count}` : `${type} ×${count}`,
+  httpRateLimited: 'rate limited by the provider',
+  httpNotAuthorized: 'not authorized (check the API key)',
+  httpRefused: 'access refused by the provider',
+  httpRejected: 'request rejected',
+  httpNotFound: 'model or endpoint not found',
+  httpTimedOut: 'timed out',
+  httpProviderError: 'provider error',
+  httpOverloaded: 'provider overloaded',
+  errorOnce: 'Each delayed summary has failed once',
+  errorMost: count => `Some have failed up to ${count} times in a row`,
   noErrors: 'unknown error',
   details: 'Details',
   laneLive: 'Live chats',
@@ -119,30 +139,38 @@ const en = {
   restrictedSkipped: count => `${count} restricted messages are not shown.`,
   olderResults: 'Older results',
   openMessage: 'Open this message',
-  treeTitle: messages => `Tree over ${messages} messages`,
   emptyTree: 'No messages yet. Lines appear here as chats are archived.',
   collapseAll: 'Collapse all',
   breadcrumb: 'Breadcrumb',
-  crumbRoot: 'All messages',
+  crumbRoot: messages => `All messages · ${messages}`,
   focusMissing: 'That line is not in the tree (yet).',
   msgs: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
-  pending: (count, hint) => `Summary pending · ${count} · ${hint}`,
-  hintBrowse: 'expand to browse',
-  hintRead: 'open to read',
+  convs: count => `${count} ${count === 1 ? 'conversation' : 'conversations'}`,
+  undated: 'Undated',
+  undatedCount: count => `${count} undated`,
+  hintBrowse: 'Expand to browse',
+  hintRead: 'Open to read',
   noDate: 'No date',
   pillLive: 'Live',
   pillImported: 'Imported',
   pillMixed: 'Mixed',
   badgeVerbatim: 'Kept verbatim',
   badgeAsking: 'Summarizing',
-  badgePending: 'Pending',
+  badgePending: 'Summary pending',
+  badgeGroupPending: 'Group summary pending',
   badgeRetrying: when => `Retrying ${when}`,
+  badgeRetryingNoTime: 'Retrying',
+  badgeOverdue: 'Retry overdue',
   copyId: id => `Copy id ${id}`,
   readerTitle: 'Original message',
   closeReader: 'Close',
   untitled: 'Untitled conversation',
   copyMessage: 'Copy message',
-  conversationTag: tag => `Conversation ${tag}`,
+  conversationLabel: 'Conversation',
+  previous: '↑ Previous',
+  next: 'Next ↓',
+  previousTitle: 'Previous message in this conversation (↑ or k)',
+  nextTitle: 'Next message in this conversation (↓ or j)',
   msgChars: chars => `${chars} characters`,
   omitted: keys => `Other fields not shown: ${keys}`,
   loadMore: 'Load more',
@@ -183,16 +211,11 @@ function wait(seconds) {
 
   const minutes = Math.round(s / 60)
 
-  return minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
-}
-
-// "in 47 min", or "shortly" once due (the builder picks it up on its next pass).
-function when(seconds) {
-  if (seconds === null || seconds === undefined) {
-    return 'later'
+  if (minutes < 60) {
+    return `${minutes} min`
   }
 
-  return num(seconds) < 1 ? 'shortly' : `in ${wait(seconds)}`
+  return minutes % 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes / 60} h`
 }
 
 function bytes(count) {
@@ -213,10 +236,28 @@ function fmt(format, value) {
 }
 
 function dateRange(first, last) {
-  const a = fmt(DATE, first)
-  const b = fmt(DATE, last)
+  const a = new Date(String(first ?? ''))
+  const b = new Date(String(last ?? ''))
 
-  return a && b && a !== b ? `${a} – ${b}` : a || b
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) {
+    return fmt(DATE, first) || fmt(DATE, last)
+  }
+
+  return a <= b ? DATE.formatRange(a, b) : DATE.formatRange(b, a)
+}
+
+// A conversation title for a row: short, cut at a word.
+function shortTitle(title, max) {
+  const text = String(title).replace(/\s+/g, ' ').trim()
+
+  if (text.length <= max) {
+    return text
+  }
+
+  const cut = text.slice(0, max)
+  const space = cut.lastIndexOf(' ')
+
+  return `${(space > 8 ? cut.slice(0, space) : cut).trimEnd()}…`
 }
 
 // A leaf line of a kept-verbatim message reads `4561f0c4 2026-01-02T03:04:05Z user: text`.
@@ -285,10 +326,55 @@ function ancestry(id, n, top) {
 const lanesOf = status => Object.values((status && status.lanes) || {})
 const sum = (items, field) => items.reduce((total, item) => total + num(item[field]), 0)
 
-const soonest = lanes => {
-  const times = lanes.map(lane => lane.next_retry_in).filter(Number.isFinite)
+const earliest = values => {
+  const found = values.filter(Number.isFinite)
 
-  return times.length ? Math.min(...times) : null
+  return found.length ? Math.min(...found) : null
+}
+
+// The next automatic retry over all lanes: seconds left (0 when overdue) and epoch seconds.
+const nextRetry = lanes => ({
+  at: earliest(lanes.map(lane => lane.next_retry_at)),
+  left: earliest(lanes.map(lane => lane.next_retry_in))
+})
+
+// When a retry happens: in N (with the clock time beyond an hour), overdue, or unknown.
+function schedule({ at, left }) {
+  const atMs = Number.isFinite(at) ? at * 1000 : null
+  const seconds = Number.isFinite(left) ? left : atMs !== null ? (atMs - Date.now()) / 1000 : null
+  const clock = atMs !== null ? fmt(CLOCK, atMs) : null
+
+  if (seconds === null) {
+    return { kind: 'unknown' }
+  }
+
+  return seconds > 0 ? { kind: 'future', seconds, clock: seconds > 3600 ? clock : null } : { kind: 'overdue', clock }
+}
+
+function whenText(t, when) {
+  if (when.kind === 'future') {
+    return when.clock ? t('whenInAt', wait(when.seconds), when.clock) : t('whenIn', wait(when.seconds))
+  }
+
+  if (when.kind === 'overdue') {
+    return when.clock ? t('whenOverdue', when.clock) : t('whenOverdueNoTime')
+  }
+
+  return t('whenUnknown')
+}
+
+const HTTP_MEANING = {
+  400: 'httpRejected',
+  401: 'httpNotAuthorized',
+  403: 'httpRefused',
+  404: 'httpNotFound',
+  408: 'httpTimedOut',
+  429: 'httpRateLimited',
+  500: 'httpProviderError',
+  502: 'httpProviderError',
+  503: 'httpProviderError',
+  504: 'httpTimedOut',
+  529: 'httpOverloaded'
 }
 
 // -- plugin-local state ------------------------------------------------------
@@ -304,6 +390,7 @@ const $search = atom('') // the submitted search query
 const $reader = atom(null) // id of the message open in the reader
 const $onPage = atom(false) // the explorer page is on screen
 const $lastGood = atom(null) // { status, at }: the last status the backend answered
+const $retry = atom(null) // the Retry now run: { phase: 'posting' | 'watching' | 'done', ... }
 
 function openNode(id, n) {
   focusSeq += 1
@@ -518,7 +605,6 @@ function Chip() {
   const built = sum(lanes, 'messages_built')
   const messages = sum(lanes, 'messages')
   const retrying = sum(lanes, 'retrying')
-  const retryIn = soonest(lanes)
   const done = lanes.length > 0 && lanes.every(l => l.up_to_date)
   const tone = retrying ? 'warn' : done ? 'good' : 'muted'
   const percent = Math.min(99, pctOf(built, messages))
@@ -527,7 +613,7 @@ function Chip() {
     'div',
     { className: 'flex flex-col gap-0.5' },
     h('div', {}, t('tipSummaries', built, messages)),
-    retrying > 0 && h('div', {}, t('tipRetry', when(retryIn))),
+    retrying > 0 && h('div', {}, t('tipRetry', whenText(t, schedule(nextRetry(lanes))))),
     h('div', {}, t('chipOpen'))
   )
 
@@ -634,7 +720,7 @@ function ErrorDetails({ lanes }) {
     }
   }
 
-  const rows = Object.entries(total).slice(0, 6)
+  const rows = Object.entries(total).slice(0, 16)
   const most = Math.max(0, ...lanes.map(lane => num(lane.most_failures)))
 
   return h(
@@ -644,52 +730,102 @@ function ErrorDetails({ lanes }) {
       ? h('div', { className: cn('text-xs', MUTED), key: 'none' }, t('noErrors'))
       : rows.map(([label, count]) => {
           const { type, status } = parseErrorLabel(label)
+          const meaning = HTTP_MEANING[status] ? t(HTTP_MEANING[status]) : ''
 
-          return h('div', { className: cn(MONO, MUTED), key: label }, t('errorLine', type, status, count))
+          return h('div', { className: cn(MONO, MUTED), key: label }, t('errorLine', type, status, meaning, count))
         }),
-    most > 0 && h('div', { className: cn('text-xs', MUTED), key: 'most' }, t('errorMost', most))
+    most > 0 &&
+      h('div', { className: cn('text-xs', MUTED), key: 'most' }, most === 1 ? t('errorOnce') : t('errorMost', most))
   )
 }
 
-// Retry now: POST /retry, then say what happened in a fixed sentence.
+// Retry now: POST /retry, then watch the status until nothing is being asked, and say how it went.
 function RetryNow({ lanes, refresh }) {
   const t = usePluginI18n(ID)
-  const [pending, setPending] = useState(false)
-  const [result, setResult] = useState(null)
-  const retryIn = soonest(lanes)
+  const run = useValue($retry)
+  const asking = sum(lanes, 'asking')
+  const retrying = sum(lanes, 'retrying')
+  const waiting = sum(lanes, 'waiting')
+  const latest = useRef(0)
+  const watching = Boolean(run && run.phase === 'watching')
+  const busyNow = Boolean(run && (run.phase === 'posting' || watching))
 
-  const run = async () => {
-    setPending(true)
+  latest.current = retrying
+
+  const finish = () => {
+    const now = $retry.get()
+
+    if (now && now.phase === 'watching') {
+      $retry.set({ phase: 'done', rearmed: now.rearmed, failing: Math.min(latest.current, now.rearmed) })
+    }
+  }
+
+  useEffect(() => {
+    if (!watching) {
+      return
+    }
+
+    if (asking > 0 && !run.saw) {
+      $retry.set({ ...run, saw: true })
+    } else if (asking === 0 && (run.saw || (retrying === 0 && waiting === 0))) {
+      finish()
+    }
+  }, [run, asking, retrying, waiting])
+
+  // Nothing seen to ask in two minutes: report what the status says now.
+  useEffect(() => {
+    if (!watching) {
+      return undefined
+    }
+
+    const id = setTimeout(finish, Math.max(0, WATCH_MS - (Date.now() - run.startedAt)))
+
+    return () => clearTimeout(id)
+  }, [watching])
+
+  const retry = async () => {
+    $retry.set({ phase: 'posting' })
+
     const answer = await call('/retry', null, { method: 'POST', body: {} })
+    const rearmed = answer.ok ? num(answer.rearmed) : 0
 
-    setResult(answer)
-    setPending(false)
+    $retry.set(
+      rearmed > 0 ? { phase: 'watching', rearmed, saw: false, startedAt: Date.now() } : { phase: 'done', answer }
+    )
 
     if (answer.ok && refresh) {
       refresh()
     }
   }
 
+  const answer = run && run.answer
   let message = ''
 
-  if (result && result.ok) {
-    message = num(result.rearmed) > 0 ? t('retryOk', num(result.rearmed)) : t('retryNothing')
-  } else if (result && result.error === 'not_running') {
-    message = t('retryNotRunning', when(retryIn))
-  } else if (result) {
-    const known = result.error === 'storage_refused' || result.error === 'unavailable'
+  if (watching) {
+    message = t('retryOk', run.rearmed)
+  } else if (run && run.phase === 'done' && !answer) {
+    message = run.failing > 0 ? t('retriedSome', run.rearmed, run.failing) : t('retriedAll', run.rearmed)
+  } else if (answer && answer.ok) {
+    message = t('retryNothing')
+  } else if (answer && answer.error === 'not_running') {
+    const when = schedule(nextRetry(lanes))
 
-    message = t(`retryError.${known ? result.error : 'other'}`)
+    message = t(when.kind === 'overdue' ? 'retryNotRunningLate' : 'retryNotRunning', whenText(t, when))
+  } else if (answer) {
+    const known = answer.error === 'storage_refused' || answer.error === 'unavailable'
+
+    message = t(`retryError.${known ? answer.error : 'other'}`)
   }
 
   return h(
     'div',
     { className: 'flex flex-wrap items-center gap-2' },
-    h(
-      Button,
-      { disabled: pending, onClick: run, size: 'sm', title: t('retryTitle'), variant: 'secondary' },
-      pending ? t('retryBusy') : t('retryNow')
-    ),
+    (retrying > 0 || busyNow) &&
+      h(
+        Button,
+        { disabled: busyNow, onClick: retry, size: 'sm', title: t('retryTitle'), variant: 'secondary' },
+        busyNow ? t('retryBusy') : t('retryNow')
+      ),
     h('span', { 'aria-live': 'polite', className: cn('text-xs', PRIMARY), role: 'status' }, message)
   )
 }
@@ -701,12 +837,11 @@ function Overview({ status, refresh }) {
   const messages = sum(lanes, 'messages')
   const retrying = sum(lanes, 'retrying')
   const done = lanes.length > 0 && lanes.every(l => l.up_to_date)
+  const retryRun = useValue($retry)
 
   if (messages === 0) {
     return h('div', { className: cn('text-xs', MUTED) }, t('emptyMemory'))
   }
-
-  const retryIn = soonest(lanes)
 
   return h(
     'div',
@@ -724,18 +859,19 @@ function Overview({ status, refresh }) {
           ),
           h(ProgressBar, { label: t('progress', built, messages), max: messages, thick: true, value: built })
         ),
-    retrying > 0 &&
+    (retrying > 0 || retryRun) &&
       h(
         'div',
         { className: 'flex flex-col gap-2' },
-        h(
-          'div',
-          { className: cn('flex items-center gap-1.5 text-sm', PRIMARY) },
-          h(Codicon, { name: 'warning', size: '0.875rem' }),
-          t('delayed', retrying, when(retryIn))
-        ),
+        retrying > 0 &&
+          h(
+            'div',
+            { className: cn('flex items-center gap-1.5 text-sm', PRIMARY) },
+            h(Codicon, { name: 'warning', size: '0.875rem' }),
+            t('delayed', retrying, whenText(t, schedule(nextRetry(lanes))))
+          ),
         h(RetryNow, { lanes, refresh }),
-        h(ErrorDetails, { lanes })
+        retrying > 0 && h(ErrorDetails, { lanes })
       ),
     h(Disclosure, { label: t('details') }, h(DetailsBody, { status }))
   )
@@ -859,6 +995,11 @@ function MessagePart({ id, at, first, last, loaded, onMore }) {
           { className: 'flex flex-col gap-1' },
           h(
             'div',
+            { className: cn('text-[0.6875rem] font-medium uppercase tracking-wide', MUTED) },
+            t('conversationLabel')
+          ),
+          h(
+            'div',
             { className: cn('text-base font-semibold', PRIMARY) },
             data.title ? clip(String(data.title), 160) : t('untitled')
           ),
@@ -867,7 +1008,7 @@ function MessagePart({ id, at, first, last, loaded, onMore }) {
             { className: cn('flex flex-wrap items-center gap-1.5 text-xs', MUTED) },
             dots([cap(clip(String(data.role ?? ''), 24)), fmt(DATE_TIME, data.date) || t('noDate')]),
             h(Pill, { kind: hitOrigin(data.origin) }),
-            h('span', { className: MONO }, t('conversationTag', clip(String(data.conversation ?? ''), 16))),
+            h('span', { className: cn(MONO, MUTED) }, clip(String(data.conversation ?? ''), 16)),
             h(CopyButton, {
               appearance: 'inline',
               label: t('copyMessage'),
@@ -898,35 +1039,78 @@ function MessagePart({ id, at, first, last, loaded, onMore }) {
   })
 }
 
-function Reader({ id }) {
-  const t = usePluginI18n(ID)
+function ReaderBody({ id }) {
   const [pages, setPages] = useState([0])
   const loaded = useRef({})
+
+  return pages.map((at, index) =>
+    h(MessagePart, {
+      at,
+      first: index === 0,
+      id,
+      key: at,
+      last: index === pages.length - 1,
+      loaded,
+      onMore: next => setPages(list => (list.includes(next) ? list : [...list, next]))
+    })
+  )
+}
+
+// A neighbour's position, or null at the end of the conversation.
+const neighbour = value => (Number.isInteger(value) && value >= 0 ? value : null)
+
+function Reader({ id }) {
+  const t = usePluginI18n(ID)
+  const query = useApi(['message', id, 0], '/message', { at: 0, id }, 0)
+  const data = query.data && query.data.ok ? query.data : null
+  const previous = data ? neighbour(data.previous) : null
+  const next = data ? neighbour(data.next) : null
+
+  // ↑ / k and ↓ / j step through the conversation while the reader has focus.
+  const onKeyDown = event => {
+    if (event.altKey || event.ctrlKey || event.metaKey) {
+      return
+    }
+
+    const back = event.key === 'ArrowUp' || event.key === 'k'
+    const forward = event.key === 'ArrowDown' || event.key === 'j'
+    const target = back ? previous : forward ? next : null
+
+    if ((back || forward) && target !== null) {
+      event.preventDefault()
+      $reader.set(target)
+    }
+  }
+
+  const step = (label, title, target) =>
+    h(
+      Button,
+      { disabled: target === null, onClick: () => $reader.set(target), size: 'xs', title, variant: 'secondary' },
+      label
+    )
 
   return h(
     'section',
     {
       'aria-label': t('readerTitle'),
-      className: 'flex flex-col gap-3 rounded border border-(--ui-stroke-secondary) p-3',
-      style: { alignSelf: 'start', maxHeight: '85vh', overflowY: 'auto', position: 'sticky', top: 0 }
+      className: cn('flex flex-col gap-3 rounded border border-(--ui-stroke-secondary) p-3', FOCUS_RING),
+      onKeyDown,
+      style: { alignSelf: 'start', maxHeight: '85vh', overflowY: 'auto', position: 'sticky', top: 0 },
+      tabIndex: 0
     },
     h(
       'div',
-      { className: 'flex items-center justify-between gap-2' },
+      { className: 'flex flex-wrap items-center justify-between gap-2' },
       h('span', { className: cn('text-xs font-medium', MUTED) }, t('readerTitle')),
-      h(Button, { onClick: () => $reader.set(null), size: 'xs', variant: 'text' }, t('closeReader'))
+      h(
+        'div',
+        { className: 'flex items-center gap-1' },
+        step(t('previous'), t('previousTitle'), previous),
+        step(t('next'), t('nextTitle'), next),
+        h(Button, { onClick: () => $reader.set(null), size: 'xs', variant: 'text' }, t('closeReader'))
+      )
     ),
-    pages.map((at, index) =>
-      h(MessagePart, {
-        at,
-        first: index === 0,
-        id,
-        key: at,
-        last: index === pages.length - 1,
-        loaded,
-        onMore: next => setPages(list => (list.includes(next) ? list : [...list, next]))
-      })
-    )
+    h(ReaderBody, { id, key: id })
   )
 }
 
@@ -983,10 +1167,73 @@ function StateBadge({ line }) {
   }
 
   if (line.state === 'retrying') {
-    return h('span', { className: BADGE }, h(StatusDot, { tone: 'warn' }), t('badgeRetrying', when(line.retry_in)))
+    const when = schedule({ at: line.retry_at, left: line.retry_in })
+
+    return h(
+      'span',
+      { className: BADGE },
+      h(StatusDot, { tone: 'warn' }),
+      when.kind === 'future'
+        ? t('badgeRetrying', whenText(t, when))
+        : t(when.kind === 'overdue' ? 'badgeOverdue' : 'badgeRetryingNoTime')
+    )
   }
 
-  return h('span', { className: BADGE }, line.state === 'asking' ? t('badgeAsking') : t('badgePending'))
+  // A group's own summary can be pending while the messages under it are summarized.
+  return h(
+    'span',
+    { className: BADGE },
+    line.state === 'asking' ? t('badgeAsking') : num(line.n) > 1 ? t('badgeGroupPending') : t('badgePending')
+  )
+}
+
+// What a row says about its messages: when, how many, which conversations and, for undated ones, from where.
+function rowMeta(t, line, { date, leaf, n, role, title }) {
+  const undated = num(line.undated)
+  const sources = (Array.isArray(line.sources) ? line.sources : []).slice(0, 2).map(sourceLabel).join(', ')
+
+  if (leaf) {
+    return dots([
+      date || (undated > 0 ? t('undated') : t('noDate')),
+      undated > 0 && sources,
+      role || t('msgs', n),
+      title
+    ])
+  }
+
+  const count = num(line.conversations)
+
+  const titles = (Array.isArray(line.titles) ? line.titles : [])
+    .filter(name => typeof name === 'string' && name.trim())
+    .slice(0, 2)
+
+  const names = titles.map(name => shortTitle(name, titles.length > 1 ? 24 : 48)).join(', ')
+  const more = count - titles.length
+
+  const conversations = [count > 0 && t('convs', count), names && (more > 0 ? `${names} +${more}` : names)]
+
+  return undated >= n
+    ? dots([t('undated'), sources, t('msgs', n), ...conversations])
+    : dots([
+        dateRange(line.first, line.last) || t('noDate'),
+        t('msgs', n),
+        undated > 0 && t('undatedCount', undated),
+        undated > 0 && sources,
+        ...conversations
+      ])
+}
+
+// The start of a pending row's first message, as a quotation (archive text, shown as text only).
+function Preview({ preview }) {
+  const text = String(preview.text).replace(/\s+/g, ' ').trim()
+  const role = preview.role ? cap(clip(String(preview.role), 24)) : ''
+
+  return h(
+    'span',
+    { className: MUTED },
+    role && h('span', { className: 'mr-1 text-[0.6875rem]' }, role),
+    `“${text}${String(preview.text).length >= PREVIEW_CHARS ? '…' : ''}”`
+  )
 }
 
 function Line({ line, level, parentText, titles }) {
@@ -1005,8 +1252,17 @@ function Line({ line, level, parentText, titles }) {
   const verbatim = leaf && text !== null ? parseLeaf(text) : null
   const body = verbatim ? verbatim.body : text
   const repeat = body !== null && body === parentText
-  const title = verbatim && titles[verbatim.tag] ? clip(String(titles[verbatim.tag]), 80) : null
-  const when = leaf ? fmt(DATE_TIME, line.first || (verbatim && verbatim.date)) : dateRange(line.first, line.last)
+  const named = Array.isArray(line.titles) ? line.titles.find(name => typeof name === 'string' && name) : null
+  const legend = verbatim && titles[verbatim.tag] ? titles[verbatim.tag] : named
+  const preview = line.preview && typeof line.preview.text === 'string' ? line.preview : null
+
+  const meta = rowMeta(t, line, {
+    date: leaf ? fmt(DATE_TIME, line.first || (verbatim && verbatim.date)) : null,
+    leaf,
+    n,
+    role: verbatim ? cap(clip(verbatim.role, 24)) : '',
+    title: legend ? shortTitle(legend, 48) : null
+  })
 
   useEffect(() => {
     if (target && ref.current && ref.current.scrollIntoView) {
@@ -1054,7 +1310,7 @@ function Line({ line, level, parentText, titles }) {
           h(
             'span',
             { className: cn('flex flex-wrap items-center gap-1.5 text-xs', MUTED) },
-            dots([when || t('noDate'), verbatim ? cap(clip(verbatim.role, 24)) : t('msgs', n), title]),
+            meta,
             h(Pill, { kind: originOf(line.imported, n) }),
             h(StateBadge, { line })
           ),
@@ -1063,7 +1319,7 @@ function Line({ line, level, parentText, titles }) {
             {
               className: cn('whitespace-pre-wrap break-words text-xs', repeat ? cn('italic', MUTED) : PRIMARY)
             },
-            body === null ? t('pending', t('msgs', n), leaf ? t('hintRead') : t('hintBrowse')) : body
+            body !== null ? body : preview ? h(Preview, { preview }) : t(leaf ? 'hintRead' : 'hintBrowse')
           )
         )
       ),
@@ -1108,7 +1364,7 @@ function Children({ id, n, level, text }) {
   })
 }
 
-function Breadcrumb({ lines, current, onReveal, onRoot }) {
+function Breadcrumb({ lines, current, onReveal, onRoot, total }) {
   const t = usePluginI18n(ID)
   const here = current ? { id: Number(current.split('+')[0]), n: Number(current.split('+')[1]) } : null
   const root = here && lines.find(line => within({ id: num(line.id), n: num(line.n) }, here))
@@ -1116,7 +1372,7 @@ function Breadcrumb({ lines, current, onReveal, onRoot }) {
 
   return h(
     'nav',
-    { 'aria-label': t('breadcrumb'), className: 'flex flex-wrap items-center gap-1 text-xs' },
+    { 'aria-label': t('breadcrumb'), className: 'flex min-w-0 flex-wrap items-center gap-1 text-xs' },
     h(
       'button',
       {
@@ -1124,7 +1380,7 @@ function Breadcrumb({ lines, current, onReveal, onRoot }) {
         onClick: onRoot,
         type: 'button'
       },
-      t('crumbRoot')
+      t('crumbRoot', total)
     ),
     crumbs.map((crumb, index) =>
       h(
@@ -1206,11 +1462,10 @@ function Tree({ focus }) {
         { className: 'flex min-w-0 flex-col gap-1' },
         h(
           'div',
-          { className: 'flex items-center justify-between gap-2' },
-          h('div', { className: cn('text-xs font-medium', MUTED) }, t('treeTitle', num(data.messages))),
-          h(Button, { onClick: collapse, size: 'xs', variant: 'text' }, t('collapseAll'))
+          { className: 'flex items-start justify-between gap-2' },
+          h(Breadcrumb, { current, lines, onReveal: reveal, onRoot: collapse, total: num(data.messages) }),
+          h(Button, { className: 'shrink-0', onClick: collapse, size: 'xs', variant: 'text' }, t('collapseAll'))
         ),
-        h(Breadcrumb, { current, lines, onReveal: reveal, onRoot: collapse }),
         focus && !covered && h('div', { className: cn('text-xs', MUTED) }, t('focusMissing')),
         lines.length === 0 && h('div', { className: cn('text-xs', MUTED) }, t('emptyTree')),
         h(
@@ -1236,7 +1491,16 @@ function Page() {
   useEffect(() => {
     $onPage.set(true)
 
-    return () => $onPage.set(false)
+    return () => {
+      $onPage.set(false)
+
+      // A finished Retry now outcome is not shown again on the next visit.
+      const run = $retry.get()
+
+      if (run && run.phase === 'done') {
+        $retry.set(null)
+      }
+    }
   }, [])
 
   // While Hermes does not answer, keep showing the last status, labelled with when it was true.
@@ -1276,7 +1540,7 @@ function Page() {
                 }
               },
               h(Tree, { focus, key: focus ? focus.seq : 0 }),
-              reader !== null && h(Reader, { id: reader, key: reader })
+              reader !== null && h(Reader, { id: reader })
             )
           )
         : h(Gate, { data: answer }, () => null)
