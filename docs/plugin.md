@@ -311,7 +311,12 @@ If `memory.provider` still says `ariadne` (for example after deleting the
 folder by hand), Hermes reports memory provider `ariadne` as not installed and
 may suggest `hermes plugins install ariadne`. Do not run that: it installs the
 unrelated plugin. In the desktop app, turn the
-UI on again in Capabilities → Plugins (it is now the `ariadne-memory` card).
+UI on again in Capabilities → Plugins (it is now the `ariadne-memory` card). If
+the desktop app connects to a remote Hermes and you copied the UI by hand (see
+[Install](#install-development-profile)), copy the new `desktop/plugin.js` to
+`<local hermes home>/desktop-plugins/ariadne-memory/plugin.js` on that computer
+and delete the old `desktop-plugins/ariadne/` folder: the old copy still calls
+`/api/plugins/ariadne`, which no longer answers.
 `tests/test_mvp_native.py` runs these steps with Hermes's own commands on a
 scratch profile: this revision installed under the old name, a note written,
 then the upgrade, after which the note is recalled and the engine still selected.
