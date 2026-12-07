@@ -305,21 +305,29 @@ Hermes classifies the plugin as memory-only and never loads it generally.
 
 The plugin ships a UI for the Hermes desktop app and the browser-hosted webapp:
 
-- a status bar chip (`ariadne 47/416`, plus `import 4%` while an import is not
-  summarized yet; an orange dot while summaries wait to retry, with the error
-  types and next retry in its tooltip). Clicking it opens the explorer;
-- a **Memory tree** page (sidebar row, and "Ariadne: open memory tree" in ⌘K):
-  progress per lane and per import source, the tree from its top lines down to
-  any exact message, each line marked built, kept verbatim, being summarized,
-  retrying, queued or not summarized yet, and exact-word search;
-- a notification when every imported message has its own line;
+- a status bar chip: **Memory 42%** (messages summarized) while summaries are
+  being built, **✓ Memory** when the tree is up to date, **⚠ Memory · 3 retrying**
+  while summaries wait to retry. Clicking it opens the explorer;
+- a **Memory tree** page (sidebar row, and the ⌘K command): how many messages are
+  summarized, delayed summaries with the next automatic retry and a **Retry now**
+  button, per-lane and per-import details, the tree from its top lines down to
+  any exact message (each line with its date range, message count and whether it
+  holds live chats, imports or both), and exact-text search;
+- a notification when an import is fully summarized;
 - `::ariadne-node{id="12" n="4"}` on its own line in an assistant message
   renders a link to that line of the tree. The model is not told about it yet.
+
+**Retry now** does what `ariadne_memory_status` with `action=retry` does: failed
+summaries are asked again at once instead of at their scheduled retry, and each
+may cost a model call (reserved and counted like any other). It works only when
+the Hermes process serving the app also builds the tree: a gateway whose context
+engine is Ariadne starts its builder on its own. Otherwise it says so and changes
+nothing, and the automatic retry still happens.
 
 It has two halves. `dashboard/plugin_api.py` is the read-only backend, served by
 Hermes's web server at `/api/plugins/ariadne/` behind Hermes's own sign-in, for
 the profile the app is connected to. It needs the plugin in `plugins.enabled`
-(the `enable` step above) and reads the tree like `hermes ariadne status`. It
+(the `enable` step above) and reads the tree like `hermes ariadne status`; **Retry now** is its only action. It
 adds no tab to the web admin dashboard. `desktop/plugin.js` is the UI. Hermes
 copies it into the app's plugin folder, where it is **off until you turn it on**
 in Capabilities → Plugins (search `ariadne`; the card by Git is this plugin). Where it comes from depends
