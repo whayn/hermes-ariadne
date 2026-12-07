@@ -70,7 +70,7 @@ _IMPORT_SCHEMA = {
     "name": IMPORT_TOOL,
     "description": (
         "Archive one conversation read from user-supplied files (any export format; "
-        "interpret it yourself first, following the ariadne:import skill). Send messages "
+        "interpret it yourself first, following the ariadne-memory:import skill). Send messages "
         "in order as {role, content, optional timestamp/speaker}, in batches with offset; "
         "the same key and offset is idempotent. Give a short title and the source file "
         "with the first batch. Archived conversations join the "
@@ -114,7 +114,7 @@ _IMPORT_FILE_SCHEMA = {
     "name": IMPORT_FILE_TOOL,
     "description": (
         "Import a canonical JSONL file of conversations from disk, without reading them "
-        "into the chat (follow the ariadne:import skill). One JSON object per line: "
+        "into the chat (follow the ariadne-memory:import skill). One JSON object per line: "
         '{"key", "messages": [{role, content, timestamp?, speaker?}], "title"?, "source"?}. '
         "Ariadne validates every line (one invalid line refuses the file: error "
         "invalid_file with line numbers), skips conversations with data-use restrictions "

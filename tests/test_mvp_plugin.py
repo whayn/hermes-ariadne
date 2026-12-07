@@ -68,10 +68,22 @@ class CollectorContext:
 
 def test_root_shim_markers_and_no_classes():
     source = (ROOT / "__init__.py").read_text()
-    assert "register_context_engine" in source and "register_memory_provider" in source
+    assert "register_memory_provider" in source
     tree = ast.parse(source)
     assert not [n for n in tree.body if isinstance(n, ast.ClassDef)]
     assert not [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+
+
+def test_root_is_a_memory_provider_directory_but_not_a_context_engine_one():
+    """#104: Hermes finds a memory provider by its directory (``ariadne-memory``) and
+    lists every directory that looks like a context engine as a choice. The engine is
+    selected by its registered name (``ariadne``), so a listed ``ariadne-memory``
+    engine would be a choice that silently falls back to the built-in compressor."""
+    from plugins.context_engine import _is_context_engine_dir
+    from plugins.memory import _is_memory_provider_dir
+
+    assert _is_memory_provider_dir(ROOT)
+    assert not _is_context_engine_dir(ROOT)
 
 
 def test_manifest_is_explicit_standalone(tmp_path):
@@ -80,7 +92,7 @@ def test_manifest_is_explicit_standalone(tmp_path):
     from hermes_cli.plugins_manifest import parse_manifest_file
 
     manifest = parse_manifest_file(ROOT / "plugin.yaml", ROOT, "user", "")
-    assert manifest.name == "ariadne" and manifest.kind == "standalone"
+    assert manifest.name == "ariadne-memory" and manifest.kind == "standalone"
     # Without the explicit kind, Hermes would route it to memory-only discovery.
     shutil.copy(ROOT / "__init__.py", tmp_path / "__init__.py")
     stripped = [
@@ -106,6 +118,7 @@ class CommandContext(FullContext):
         self.commands, self.cli = {}, {}
 
     def register_command(self, name, handler, description=""):
+        assert name not in self.commands
         self.commands[name] = handler
 
     def register_cli_command(self, name, help, setup_fn, handler_fn=None, description=""):
@@ -123,15 +136,15 @@ def test_status_command_and_cli_read_the_profile_tree(tmp_path, monkeypatch, cap
     monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: home)
     ctx = CommandContext()
     load_root().register(ctx)
-    status = ctx.commands["ariadne"]
+    status = ctx.commands["ariadne-memory"]
     assert status("") == status("status")
     assert status("").startswith("Ariadne memory tree: 0 messages")
-    assert status("bogus").startswith("Usage: /ariadne")
+    assert status("bogus").startswith("Usage: /ariadne-memory [status] (or /tree)")
     assert not (home / "ariadne").exists()  # reading never creates the store
 
     Importer(home).import_batch("k", [{"role": "user", "content": "SENTINEL-c0de"}])
     assert "Imports: 1 conversations, 0/1 messages" in status("")
-    setup, handler = ctx.cli["ariadne"]
+    setup, handler = ctx.cli["ariadne-memory"]
     parser = argparse.ArgumentParser()
     setup(parser)
     assert handler(parser.parse_args(["status", "--json"])) == 0
@@ -146,6 +159,20 @@ def test_status_command_and_cli_read_the_profile_tree(tmp_path, monkeypatch, cap
         f.write(b"\0\0\0\7")
     assert status("") == "Ariadne: its private storage was refused (see Storage permissions)."
     assert handler(parser.parse_args(["status"])) == 1
+
+
+def test_commands_are_ariadne_memory_and_tree_never_the_other_plugins_names():
+    """#104: ``/ariadne`` and ``hermes ariadne`` belong to an unrelated plugin named
+    ``ariadne``; ``/tree`` is a short alias of ``/ariadne-memory`` (same handler)."""
+    from hermes_cli.commands import resolve_command, retired_command
+
+    ctx = CommandContext()
+    load_root().register(ctx)
+    assert set(ctx.commands) == {"ariadne-memory", "tree"}
+    assert ctx.commands["tree"] is ctx.commands["ariadne-memory"]
+    assert set(ctx.cli) == {"ariadne-memory"}
+    for name in ctx.commands:  # Hermes skips a plugin command that shadows a built-in one
+        assert resolve_command(name) is None and retired_command(name) is None
 
 
 def test_commands_need_the_full_context():
@@ -293,9 +320,9 @@ def test_hermes_shows_the_saved_value_of_each_field(monkeypatch):
     import hermes_cli.config
     from hermes_cli.plugins_settings import plugin_settings_fields  # a package since 0.23.5
 
-    config = {"plugins": {"entries": {"ariadne": {"settings": {"jobs": 16}}}}}
+    config = {"plugins": {"entries": {"ariadne-memory": {"settings": {"jobs": 16}}}}}
     monkeypatch.setattr(hermes_cli.config, "load_config_readonly", lambda: config)
-    shown = {f["key"]: f for f in plugin_settings_fields("ariadne", ROOT)}
+    shown = {f["key"]: f for f in plugin_settings_fields("ariadne-memory", ROOT)}
     assert shown["jobs"]["type"] == "number" and shown["jobs"]["value"] == 16
     assert shown["jobs"]["label"] == "Summary calls at once"
     assert shown["high"]["value"] == 128000  # unset: its default

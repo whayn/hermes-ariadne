@@ -6,8 +6,12 @@ context (verified against the installed host; see docs/plugin.md):
 * the general plugin manager's full ``PluginContext`` (has ``ctx.llm``):
   registers the context engine; its memory registration is recorded inertly;
 * the memory-provider loader's collector (no ``llm``): takes the provider;
-* the context-engine directory collector (no ``llm``): must register nothing so
-  the host falls back to the general manager's engine.
+* the context-engine directory collector (no ``llm``): no longer reaches this
+  plugin, whose root is not marked as an engine directory (#104); should it,
+  it must register nothing so the host falls back to the general manager's engine.
+
+The plugin is named ``ariadne-memory`` (#104); the engine keeps the name
+``ariadne`` that ``context.engine`` selects, so existing configs keep working.
 
 The engine needs Hermes's LLM facade for summaries, so it is registered only
 when that facade is present. Import and construction perform no I/O.
@@ -93,7 +97,13 @@ def _status_report(home=None):
     return status_text(report), report
 
 
-USAGE = "Usage: /ariadne [status] - memory tree progress (summaries built, imports, retries)."
+USAGE = (
+    "Usage: /ariadne-memory [status] (or /tree) - memory tree progress"
+    " (summaries built, imports, retries)."
+)
+# ``ariadne`` is another community plugin's name and command (#104): never register it.
+COMMANDS = ("ariadne-memory", "tree")
+CLI_COMMAND = "ariadne-memory"
 
 
 def _slash_command(raw_args=""):
@@ -123,15 +133,19 @@ def _cli_command(args):
 
 
 def _register_commands(ctx):
-    """``/ariadne`` in every chat surface and ``hermes ariadne status``; a host without
-    either keeps the plugin working."""
-    for name, call in (
-        ("register_command", lambda f: f("ariadne", _slash_command, "Memory tree progress")),
+    """``/ariadne-memory`` and its alias ``/tree`` (one handler) in every chat surface,
+    and ``hermes ariadne-memory status``; a host without either keeps the plugin working."""
+    calls = [
+        ("register_command", lambda f, n=name: f(n, _slash_command, "Memory tree progress"))
+        for name in COMMANDS
+    ]
+    calls.append(
         (
             "register_cli_command",
-            lambda f: f("ariadne", "Ariadne memory tree", _cli_setup, _cli_command),
-        ),
-    ):
+            lambda f: f(CLI_COMMAND, "Ariadne memory tree", _cli_setup, _cli_command),
+        )
+    )
+    for name, call in calls:
         register = getattr(ctx, name, None)
         if callable(register):
             try:

@@ -1,7 +1,8 @@
 manifest_version: 2
-name: ariadne
+name: ariadne-memory
 version: "0.3.0"
-description: "Ariadne memory provider (profile notes, import) and context engine (one memory tree of every conversation, with zoom). Experimental; use a dedicated development profile."
+description: "Long-term memory for Hermes in the style of UniiChat: every conversation archived exactly, one summary tree with zoom and exact search, notes and imports. Experimental; use a dedicated development profile."
+tags: [memory, context-engine, uniichat, summaries, import]
 author: Whayn
 license: Apache-2.0
 # Explicit: without it Hermes classifies the plugin as a memory-only provider and

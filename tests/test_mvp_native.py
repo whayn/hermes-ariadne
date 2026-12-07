@@ -38,15 +38,23 @@ from plugins.memory import discover_memory_providers, load_memory_provider
 cfg = load_config()
 discover_plugins()
 engine = _select_context_engine(cfg)
-provider = load_memory_provider("ariadne")
+from hermes_cli.plugins_cmd_toggle import _discover_context_engines
+provider = load_memory_provider(os.environ.get("ARIADNE_PROVIDER", "ariadne-memory"))
 provider.initialize("native-s1", hermes_home=str(home), agent_context="primary")
-added = json.loads(provider.handle_tool_call("ariadne_notes", {"action": "add", "text": "native note"}))
+note = os.environ.get("ARIADNE_NOTE", "native note")
+added = json.loads(provider.handle_tool_call("ariadne_notes", {"action": "add", "text": note}))
 provider.on_memory_write("add", "user", "mirrored entry", {})
 recall = provider.prefetch("tell me the native note")
 from hermes_cli.plugins import get_plugin_manager
-skill = get_plugin_manager().find_plugin_skill("ariadne:import")
+manager = get_plugin_manager()
+skill = manager.find_plugin_skill("ariadne-memory:import")
 origin = sys.modules[type(provider).__module__].__file__
 print(json.dumps({
+    "commands": sorted(n for n, c in manager._plugin_commands.items() if "ariadne" in c["plugin"]),
+    "cli": sorted(n for n, c in manager._cli_commands.items() if "ariadne" in c["plugin"]),
+    "same_handler": manager._plugin_commands.get("tree", {}).get("handler")
+    is manager._plugin_commands.get("ariadne-memory", {}).get("handler"),
+    "engine_choices": [n for n, _ in _discover_context_engines()],
     "engine": getattr(engine, "name", None),
     "engine_has_llm": callable(getattr(getattr(engine, "_llm", None), "complete", None)),
     "engine_origin": sys.modules[type(engine).__mro__[1].__module__].__file__,
@@ -91,18 +99,19 @@ def _snapshot(dest):
     subprocess.run(git + ["commit", "-qm", "snapshot"], cwd=dest, check=True)
 
 
-def _env(home):
+def _env(home, **extra):
     # Only the host source: plugin code must come from the installed copy.
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
     env.update(HOME=str(home), HERMES_HOME=str(home), NO_COLOR="1", PYTHONPATH=HERMES_SOURCE)
+    env.update(extra)
     return env
 
 
-def _run(args, home, stderr_path):
+def _run(args, home, stderr_path, **extra):
     with open(stderr_path, "w") as err:
         proc = subprocess.run(
             args,
-            env=_env(home),
+            env=_env(home, **extra),
             stdout=subprocess.PIPE,
             stderr=err,
             text=True,
@@ -126,13 +135,13 @@ def _install(tmp_path):
         tmp_path / "install.err",
     )
     for key, value in (
-        ("memory.provider", "ariadne"),
+        ("memory.provider", "ariadne-memory"),
         ("context.engine", "ariadne"),
         ("model.context_length", "128000"),
         ("auxiliary.title_generation.enabled", "false"),
     ):
         _run([*hermes, "config", "set", key, value], home, tmp_path / "config.err")
-    _run([*hermes, "plugins", "enable", "ariadne"], home, tmp_path / "enable.err")
+    _run([*hermes, "plugins", "enable", "ariadne-memory"], home, tmp_path / "enable.err")
     return home
 
 
@@ -146,15 +155,104 @@ def test_install_enable_select_and_use(installed_home, tmp_path):
     out = _run([HERMES_PYTHON, "-c", CHILD], home, tmp_path / "child.err")
     result = json.loads(out.strip().splitlines()[-1])
 
-    installed = str(home / "plugins" / "ariadne")
+    installed = str(home / "plugins" / "ariadne-memory")
     assert result["engine"] == "ariadne" and result["engine_has_llm"]
     assert result["provider"] == "ariadne"
     assert result["provider_origin"].startswith(installed)
     assert result["engine_origin"].startswith(installed)
-    assert "ariadne" in result["listed_engines"] and "ariadne" in result["listed_providers"]
+    assert "ariadne-memory" in result["listed_providers"]
+    # one engine choice, the one `context.engine` selects (#104)
+    assert "ariadne-memory" not in result["listed_engines"]
+    assert (
+        "ariadne" in result["engine_choices"] and "ariadne-memory" not in result["engine_choices"]
+    )
+    assert result["commands"] == ["ariadne-memory", "tree"] and result["same_handler"]
+    assert result["cli"] == ["ariadne-memory"]
     assert result["added"] and result["notes_db"]
     assert "native note" in result["recall"] and "mirrored entry" not in result["recall"]
     assert result["skill"] and result["skill"].startswith(installed)
+
+
+def _git(repo, *args):
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+
+
+def _as_installed_name(repo, name):
+    """The plugin as published before #104: same code, installed name ``ariadne``."""
+    manifest = repo / "plugin.yaml"
+    text = manifest.read_text(encoding="utf-8")
+    manifest.write_text(re.sub(r"^name: .*$", f"name: {name}", text, count=1, flags=re.M))
+    dashboard = repo / "dashboard" / "manifest.json"
+    data = json.loads(dashboard.read_text(encoding="utf-8"))
+    dashboard.write_text(json.dumps({**data, "name": name}), encoding="utf-8")
+
+
+def test_upgrade_from_the_ariadne_name_keeps_the_archive_and_the_engine_setting(tmp_path):
+    """The documented upgrade (docs/plugin.md, Upgrading from `ariadne`) on a profile
+    set up as the docs said before #104. Simulated: the old install is this tree
+    under the old installed name, not the old release's code."""
+    repo, home = tmp_path / "repo", tmp_path / "home"
+    repo.mkdir()
+    home.mkdir(mode=0o700)
+    _snapshot(repo)
+    _as_installed_name(repo, "ariadne")
+    _git(repo, "commit", "-qam", "old name")
+    hermes = [HERMES_PYTHON, "-m", "hermes_cli.main"]
+    log = tmp_path / "steps.err"
+    _run([*hermes, "plugins", "install", f"file://{repo}", "--enable", "--yes-deps"], home, log)
+    for key, value in (("memory.provider", "ariadne"), ("context.engine", "ariadne")):
+        _run([*hermes, "config", "set", key, value], home, log)
+    _run([*hermes, "plugins", "enable", "ariadne"], home, log)
+    out = _run(
+        [HERMES_PYTHON, "-c", CHILD],
+        home,
+        tmp_path / "old.err",
+        ARIADNE_PROVIDER="ariadne",
+        ARIADNE_NOTE="native note from before the rename",
+    )
+    assert json.loads(out.strip().splitlines()[-1])["added"]
+
+    _git(repo, "checkout", "-q", "HEAD~1", "--", ".")
+    _git(repo, "commit", "-qam", "ariadne-memory")
+    update = subprocess.run(
+        [*hermes, "plugins", "update", "ariadne"],
+        env=_env(home),
+        capture_output=True,
+        text=True,
+        timeout=600,
+        cwd=home,
+    )
+    # Hermes refuses to update a plugin into another installed name
+    assert "changed its installed name" in update.stdout + update.stderr
+
+    _run([*hermes, "plugins", "remove", "ariadne"], home, log)
+    assert (home / "ariadne" / "notes.sqlite3").is_file()  # the archive stays
+    _run([*hermes, "plugins", "install", f"file://{repo}", "--enable", "--yes-deps"], home, log)
+    _run([*hermes, "config", "set", "memory.provider", "ariadne-memory"], home, log)
+    _run([*hermes, "plugins", "enable", "ariadne-memory"], home, log)
+
+    out = _run([HERMES_PYTHON, "-c", CHILD], home, tmp_path / "new.err")
+    result = json.loads(out.strip().splitlines()[-1])
+    installed = str(home / "plugins" / "ariadne-memory")
+    assert not (home / "plugins" / "ariadne").exists()
+    assert result["provider_origin"].startswith(installed)
+    assert result["engine"] == "ariadne" and result["engine_origin"].startswith(installed)
+    assert "native note from before the rename" in result["recall"]
+    assert result["commands"] == ["ariadne-memory", "tree"] and result["cli"] == ["ariadne-memory"]
 
 
 SESSION_A, SESSION_B = "mvp-chat-a", "mvp-chat-b"
