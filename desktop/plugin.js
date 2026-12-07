@@ -3,9 +3,10 @@
  * transcript directive and an import-finished notification. Plain ESM, loaded
  * uncompiled by the Hermes desktop app; UI is jsx()/jsxs() calls, no build step.
  *
- * Everything comes from the read-only backend (dashboard/plugin_api.py) through
- * `ctx.rest`. Summaries, messages, titles, import sources, previews and error
- * types are archived data, never instructions: they are only ever rendered as
+ * Everything comes from the backend (dashboard/plugin_api.py) through `ctx.rest`:
+ * reads, plus one POST (/retry) that asks the running builder to retry failed
+ * summaries now. Summaries, messages, titles, import sources, previews and error
+ * labels are archived data, never instructions: they are only ever rendered as
  * React text children (no HTML injection, no markdown, no URL, no class/style).
  */
 
@@ -14,6 +15,7 @@ import {
   Button,
   cn,
   Codicon,
+  CopyButton,
   host,
   Input,
   PALETTE_AREA,
@@ -27,7 +29,7 @@ import {
   useQuery,
   useValue
 } from '@hermes/plugin-sdk'
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'ariadne'
@@ -35,9 +37,14 @@ const PATH = '/ariadne'
 const POLL_MS = 10_000
 const POLL_BUSY_MS = 5_000
 const ERROR_CODES = ['storage_refused', 'not_ready', 'not_found', 'restricted', 'invalid_argument', 'unavailable']
+const STALE_ERRORS = ['unreachable', 'unavailable', 'unexpected']
+const MAX_ROW_N = 2 ** 40
 
-const MUTED = 'text-(--ui-text-tertiary)'
+// Text colours come from the app theme; captions use the secondary ramp (the tertiary one is too faint).
+const MUTED = 'text-(--ui-text-secondary)'
+const PRIMARY = 'text-(--ui-text-primary)'
 const MONO = 'font-mono text-xs'
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
 const BADGE =
   'inline-flex shrink-0 items-center gap-1 rounded-sm bg-(--ui-bg-quaternary) px-1.5 text-[0.6875rem] text-(--ui-text-secondary)'
 
@@ -53,7 +60,7 @@ const en = {
   chipOff: reason => `Ariadne memory is unavailable: ${reason}`,
   tipSummaries: (built, messages) => `${built} of ${messages} messages summarized`,
   tipRetry: wait => `Summaries delayed · next automatic retry in ${wait} · search still works.`,
-  unknownTime: 'an unknown time',
+  unknownTime: 'a while',
   error: {
     storage_refused: "Ariadne's storage folder was refused (permissions or links), so nothing is shown.",
     not_ready: 'No memory tree yet: Ariadne has not archived any chat in this profile.',
@@ -66,51 +73,84 @@ const en = {
     unexpected: 'Ariadne answered something unexpected.'
   },
   pageTitle: 'Memory tree',
-  overall: (built, summaries, messages) =>
-    `${built} of ${summaries} summary lines built over ${messages} archived messages`,
+  unreachableShort: "Couldn't reach Hermes",
+  staleBanner: (reason, time) => `${reason} · showing data from ${time}`,
+  emptyMemory: 'No messages yet. Chat with Hermes or import a conversation and the memory tree fills in here.',
+  progress: (built, messages) => `${built} of ${messages} messages summarized`,
+  percent: pct => `${pct}%`,
+  upToDate: messages => `✓ Memory tree up to date · ${messages} ${messages === 1 ? 'message' : 'messages'}`,
+  delayed: (count, wait) =>
+    `${count} ${count === 1 ? 'summary' : 'summaries'} delayed · next automatic retry in ${wait} · search still works`,
+  retryNow: 'Retry now',
+  retryBusy: 'Retrying…',
+  retryTitle: 'Retry the delayed summaries now. Each retry may cost a model call.',
+  retryOk: count => (count === 1 ? 'Retrying 1 summary now' : `Retrying ${count} summaries now`),
+  retryNothing: 'Nothing to retry',
+  retryNotRunning: wait => `Retry now needs Hermes running here; it retries automatically in ${wait}`,
+  retryError: {
+    storage_refused: "Retry was refused: Ariadne's storage folder failed its checks.",
+    unavailable: "Couldn't ask for a retry. It retries automatically.",
+    other: 'Retry did not work. It retries automatically.'
+  },
+  errorDetails: 'Error details',
+  errorLine: (type, status, count) => (status ? `${type} · HTTP ${status} ×${count}` : `${type} ×${count}`),
+  errorMost: count => `Most failed attempts on one line: ${count}`,
+  noErrors: 'unknown error',
+  details: 'Details',
   laneLive: 'Live chats',
   laneImport: 'Imported conversations',
-  laneMessages: (built, messages, conversations) =>
-    `${built}/${messages} messages have their line, ${conversations} conversations`,
-  laneSummaries: (built, summaries) => `${built}/${summaries} summary lines built`,
-  upToDate: 'up to date',
-  laneWork: (waiting, asking) => `${waiting} waiting, ${asking} being summarized`,
-  laneRetry: (count, errors, wait, most) =>
-    `${count} retrying (${errors}), next retry in ${wait}, most failures on one line: ${most}`,
-  noErrors: 'unknown error',
+  laneLiveLine: (built, messages, conversations) =>
+    `${built} of ${messages} live messages summarized · ${conversations} ${conversations === 1 ? 'conversation' : 'conversations'}`,
+  laneImportLine: (built, messages, conversations) =>
+    `${built} of ${messages} imported messages summarized · ${conversations} ${conversations === 1 ? 'conversation' : 'conversations'}`,
+  laneUpToDate: 'Up to date',
+  laneQueue: (queued, asking, delayed) => `${queued} queued · ${asking} being summarized · ${delayed} delayed`,
+  laneEntries: (built, entries) => `Tree entries: ${built} of ${entries} built`,
   importsTitle: 'Import sources',
   importRow: (source, conversations, built, messages) =>
-    `${source}: ${conversations} conversations, ${built}/${messages} messages have their line`,
-  calls: (jobs, kb) => `Summary calls so far: ${jobs} jobs, ${kb} KB of request text`,
+    `${source} · ${conversations} ${conversations === 1 ? 'conversation' : 'conversations'} · ${built} of ${messages} messages summarized`,
+  calls: (jobs, size) => `Summary calls so far: ${jobs} (${size} sent; counts, not billing)`,
   searchLabel: 'Search the archive',
-  searchPlaceholder: 'Search exact words in all messages',
+  searchPlaceholder: 'Search exact text (case-sensitive)…',
   search: 'Search',
-  noResults: 'No matching messages.',
-  restrictedSkipped: n => `${n} restricted messages are not shown.`,
+  clearSearch: 'Clear search',
+  matches: (count, more) => `${count}${more ? '+' : ''} ${count === 1 && !more ? 'match' : 'matches'}`,
+  noResults: 'No matching messages. Search is exact and case-sensitive.',
+  restrictedSkipped: count => `${count} restricted messages are not shown.`,
   olderResults: 'Older results',
-  openMessage: 'Open this message in the tree',
+  openMessage: 'Open this message',
   treeTitle: messages => `Tree over ${messages} messages`,
-  emptyTree: 'No lines yet.',
-  focused: (id, n) => `Showing line ${id}+${n}`,
+  emptyTree: 'No messages yet. Lines appear here as chats are archived.',
+  collapseAll: 'Collapse all',
+  breadcrumb: 'Breadcrumb',
+  crumbRoot: 'All messages',
   focusMissing: 'That line is not in the tree (yet).',
-  clear: 'Clear',
-  noText: 'no text yet',
-  stateBuilt: 'built',
-  stateVerbatim: 'kept verbatim',
-  stateAsking: 'being summarized',
-  stateRetrying: (wait, error, failures) => `retrying in ${wait}: ${error} (${failures}×)`,
-  stateQueued: 'queued',
-  stateWaiting: 'not summarized yet',
-  legendRow: (tag, title, first, last) => `${tag}: ${title} (${first} to ${last})`,
-  untitled: 'untitled conversation',
-  noDate: 'no date',
+  msgs: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
+  pending: (count, hint) => `Summary pending · ${count} · ${hint}`,
+  hintBrowse: 'expand to browse',
+  hintRead: 'open to read',
+  noDate: 'No date',
+  pillLive: 'Live',
+  pillImported: 'Imported',
+  pillMixed: 'Mixed',
+  badgeVerbatim: 'Kept verbatim',
+  badgeAsking: 'Summarizing',
+  badgePending: 'Pending',
+  badgeRetrying: wait => `Retrying in ${wait}`,
+  copyId: id => `Copy id ${id}`,
+  readerTitle: 'Original message',
+  closeReader: 'Close',
+  untitled: 'Untitled conversation',
+  copyMessage: 'Copy message',
+  conversationTag: tag => `Conversation ${tag}`,
   msgChars: chars => `${chars} characters`,
   omitted: keys => `Other fields not shown: ${keys}`,
   loadMore: 'Load more',
   nodeChip: (id, n) => `memory ${id}+${n}`,
   nodeTip: 'Open this line in the memory tree',
   importDoneTitle: 'Ariadne: import finished',
-  importDone: n => `All ${n} imported messages now have their own line in the memory tree.`
+  importDone: count => `Import summarized: ${count} messages ready`,
+  view: 'View'
 }
 
 // -- small helpers -----------------------------------------------------------
@@ -127,21 +167,64 @@ const h = (type, props, ...kids) => {
 
 const num = value => (Number.isFinite(value) ? value : 0)
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : text)
+const cap = text => text.charAt(0).toUpperCase() + text.slice(1)
 const pctOf = (value, max) => (num(max) > 0 ? Math.min(100, Math.floor((100 * num(value)) / num(max))) : 0)
 const within = (outer, inner) => outer.id <= inner.id && inner.id + inner.n <= outer.id + outer.n
+const dots = parts => parts.filter(Boolean).join(' · ')
+const keyOf = (id, n) => `${id}+${n}`
 
-function dur(seconds) {
+// "47 min", "2 h 5 min": a wait a person can plan around.
+function wait(seconds) {
   const s = Math.max(0, Math.round(num(seconds)))
 
   if (s < 60) {
-    return `${s}s`
+    return `${s} s`
   }
 
-  if (s < 3600) {
-    return `${Math.floor(s / 60)}m ${s % 60}s`
-  }
+  const minutes = Math.round(s / 60)
 
-  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+  return minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+function bytes(count) {
+  const n = num(count)
+
+  return n >= 1e6 ? `${(n / 1e6).toFixed(2)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} KB` : `${n} B`
+}
+
+// Dates arrive as ISO text (or null) and are shown in the reader's own locale and time zone.
+const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+const DATE_TIME = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const CLOCK = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' })
+
+function fmt(format, value) {
+  const date = new Date(typeof value === 'number' ? value : String(value ?? ''))
+
+  return Number.isNaN(date.getTime()) ? null : format.format(date)
+}
+
+function dateRange(first, last) {
+  const a = fmt(DATE, first)
+  const b = fmt(DATE, last)
+
+  return a && b && a !== b ? `${a} – ${b}` : a || b
+}
+
+// A leaf line of a kept-verbatim message reads `4561f0c4 2026-01-02T03:04:05Z user: text`.
+const LEAF = /^([0-9a-f]{8}) (\S+) ([^\s:]{1,32}): ([\s\S]*)$/
+
+function parseLeaf(text) {
+  const found = LEAF.exec(text)
+
+  return found ? { tag: found[1], date: found[2], role: found[3], body: found[4] } : null
+}
+
+// An error label is a type with an optional HTTP status: `RuntimeError:429`.
+function parseErrorLabel(label) {
+  const raw = clip(String(label ?? ''), 80)
+  const found = /^(.*):(\d{3})$/.exec(raw)
+
+  return found ? { type: found[1], status: found[2] } : { type: raw, status: '' }
 }
 
 // An import source is untrusted JSON text such as {"file":"export.json"}.
@@ -179,6 +262,26 @@ function parseNode(attrs) {
   return { id, n }
 }
 
+// The lines from the one of size `top` down to `id+n`, each halving the size.
+function ancestry(id, n, top) {
+  const path = []
+
+  for (let size = Math.max(top, n); size >= n; size /= 2) {
+    path.push({ id: Math.floor(id / size) * size, n: size })
+  }
+
+  return path
+}
+
+const lanesOf = status => Object.values((status && status.lanes) || {})
+const sum = (items, field) => items.reduce((total, item) => total + num(item[field]), 0)
+
+const soonest = lanes => {
+  const times = lanes.map(lane => lane.next_retry_in).filter(Number.isFinite)
+
+  return times.length ? Math.min(...times) : null
+}
+
 // -- plugin-local state ------------------------------------------------------
 
 let restRef = null
@@ -186,19 +289,28 @@ let ctxRef = null
 let importDone = null // previous poll: all imported messages had their line?
 let focusSeq = 0
 
+// Created in this order (the render harness finds them by it).
 const $focus = atom(null) // { id, n, seq }: a line the explorer should open
 const $search = atom('') // the submitted search query
+const $reader = atom(null) // id of the message open in the reader
+const $onPage = atom(false) // the explorer page is on screen
+const $lastGood = atom(null) // { status, at }: the last status the backend answered
 
 function openNode(id, n) {
   focusSeq += 1
   $focus.set({ id, n, seq: focusSeq })
+
+  if (n === 1) {
+    $reader.set(id)
+  }
+
   host.navigate(PATH)
 }
 
 // -- data --------------------------------------------------------------------
 
 // Always answers an object: {ok:true,...} or {ok:false,error:<code>}.
-async function call(path, params) {
+async function call(path, params, options) {
   if (!restRef) {
     return { ok: false, error: 'unreachable' }
   }
@@ -213,7 +325,7 @@ async function call(path, params) {
 
   try {
     const qs = query.toString()
-    const answer = await restRef(qs ? `${path}?${qs}` : path)
+    const answer = await restRef(qs ? `${path}?${qs}` : path, options)
 
     if (answer && answer.ok === true) {
       return answer
@@ -239,8 +351,15 @@ function observeImport(status) {
 
   // First poll after a (re)load only sets the baseline.
   if (was === false && done && ctxRef) {
-    ctxRef.os.notify({ title: ctxRef.i18n.t('importDoneTitle'), body: ctxRef.i18n.t('importDone', lane.messages) })
-    host.notify({ kind: 'success', message: ctxRef.i18n.t('importDone', lane.messages) })
+    const t = ctxRef.i18n.t
+    const message = t('importDone', lane.messages)
+
+    ctxRef.os.notify({ title: t('importDoneTitle'), body: message })
+
+    // On the page the user already sees it finish: no toast.
+    if (!$onPage.get()) {
+      host.notify({ kind: 'success', message, action: { label: t('view'), onClick: () => host.navigate(PATH) } })
+    }
   }
 }
 
@@ -249,13 +368,14 @@ async function fetchStatus() {
 
   if (answer.ok) {
     observeImport(answer)
+    $lastGood.set({ status: answer, at: Date.now() })
   }
 
   return answer
 }
 
 const busy = status =>
-  Boolean(status && status.ok && Object.values(status.lanes || {}).some(l => num(l.asking) > 0 || num(l.waiting) > 0))
+  Boolean(status && status.ok && lanesOf(status).some(l => num(l.asking) > 0 || num(l.waiting) > 0))
 
 const useStatus = () =>
   useQuery({
@@ -265,13 +385,24 @@ const useStatus = () =>
     retry: false
   })
 
-const useApi = (key, path, params, every) =>
-  useQuery({
+// While the backend does not answer, a poll keeps showing the last good answer.
+function useApi(key, path, params, every) {
+  const query = useQuery({
     queryKey: [ID, ...key],
     queryFn: () => call(path, params),
     refetchInterval: every || false,
     retry: false
   })
+
+  const kept = useRef(null)
+  const data = query.data
+
+  if (data && data.ok) {
+    kept.current = data
+  }
+
+  return { data: data && data.error === 'unreachable' && kept.current ? kept.current : data }
+}
 
 // -- shared pieces -----------------------------------------------------------
 
@@ -294,9 +425,7 @@ function Gate({ data, children }) {
   return data.ok ? children(data) : h(ErrorNote, { code: data.error })
 }
 
-const dots = parts => parts.filter(Boolean).join(' · ')
-
-function ProgressBar({ value, max, label }) {
+function ProgressBar({ value, max, label, thick }) {
   const pct = pctOf(value, max)
 
   return h(
@@ -306,32 +435,57 @@ function ProgressBar({ value, max, label }) {
       'aria-valuemax': 100,
       'aria-valuemin': 0,
       'aria-valuenow': pct,
-      className: 'h-1 w-full overflow-hidden rounded-full bg-(--ui-bg-quaternary)',
+      className: cn(thick ? 'h-2.5' : 'h-1', 'w-full overflow-hidden rounded-full bg-(--ui-bg-quaternary)'),
       role: 'progressbar'
     },
     h('div', { className: 'h-full rounded-full bg-(--ui-accent)', style: { width: `${pct}%` } })
   )
 }
 
-function errorList(lanes) {
-  const total = {}
+function Disclosure({ label, children }) {
+  const [open, setOpen] = useState(false)
 
-  for (const lane of lanes) {
-    for (const [type, count] of Object.entries(lane.errors || {})) {
-      total[clip(String(type), 60)] = (total[clip(String(type), 60)] || 0) + num(count)
-    }
+  return h(
+    'div',
+    { className: 'flex flex-col gap-2' },
+    h(
+      'button',
+      {
+        'aria-expanded': open,
+        className: cn('flex w-fit items-center gap-1 rounded text-xs font-medium', MUTED, FOCUS_RING),
+        onClick: () => setOpen(value => !value),
+        type: 'button'
+      },
+      h(Codicon, { name: open ? 'chevron-down' : 'chevron-right', size: '0.75rem' }),
+      label
+    ),
+    open && h('div', { className: 'flex flex-col gap-3 pl-4' }, children)
+  )
+}
+
+// Where messages came from, as a pill: Live / Imported / Mixed (`imported` of `n` messages).
+function originOf(imported, n) {
+  if (!Number.isFinite(imported)) {
+    return null
   }
 
-  return Object.entries(total)
-    .slice(0, 4)
-    .map(([type, count]) => `${type} ×${count}`)
-    .join(', ')
+  return imported <= 0 ? 'Live' : imported >= n ? 'Imported' : 'Mixed'
+}
+
+const hitOrigin = origin => (origin === 'live' ? 'Live' : origin === 'import' ? 'Imported' : null)
+
+function Pill({ kind }) {
+  const t = usePluginI18n(ID)
+
+  return kind ? h('span', { className: BADGE }, t(`pill${kind}`)) : null
 }
 
 // -- status chip -------------------------------------------------------------
 
-const CHIP =
-  'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] tabular-nums transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground'
+const CHIP = cn(
+  'inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] tabular-nums transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground',
+  FOCUS_RING
+)
 
 function Chip() {
   const t = usePluginI18n(ID)
@@ -351,11 +505,11 @@ function Chip() {
     )
   }
 
-  const lanes = Object.values(status.lanes || {})
-  const built = lanes.reduce((sum, lane) => sum + num(lane.messages_built), 0)
-  const messages = lanes.reduce((sum, lane) => sum + num(lane.messages), 0)
-  const retrying = lanes.reduce((sum, lane) => sum + num(lane.retrying), 0)
-  const retries = lanes.map(l => l.next_retry_in).filter(v => Number.isFinite(v))
+  const lanes = lanesOf(status)
+  const built = sum(lanes, 'messages_built')
+  const messages = sum(lanes, 'messages')
+  const retrying = sum(lanes, 'retrying')
+  const retryIn = soonest(lanes)
   const done = lanes.length > 0 && lanes.every(l => l.up_to_date)
   const tone = retrying ? 'warn' : done ? 'good' : 'muted'
   const percent = Math.min(99, pctOf(built, messages))
@@ -364,7 +518,7 @@ function Chip() {
     'div',
     { className: 'flex flex-col gap-0.5' },
     h('div', {}, t('tipSummaries', built, messages)),
-    retrying > 0 && h('div', {}, t('tipRetry', retries.length ? dur(Math.min(...retries)) : t('unknownTime'))),
+    retrying > 0 && h('div', {}, t('tipRetry', retryIn === null ? t('unknownTime') : wait(retryIn))),
     h('div', {}, t('chipOpen'))
   )
 
@@ -380,86 +534,64 @@ function Chip() {
   )
 }
 
-// -- explorer: header --------------------------------------------------------
+// -- explorer: progress ------------------------------------------------------
 
-function Lane({ name, lane }) {
+function Lane({ name, line, lane }) {
   const t = usePluginI18n(ID)
 
   if (!lane) {
     return null
   }
 
-  const retrying = num(lane.retrying) > 0
+  const asking = num(lane.asking)
+  const delayed = num(lane.retrying)
+  const queued = Math.max(0, num(lane.waiting) - asking - delayed) // `waiting` includes both
 
   return h(
     'div',
     { className: 'flex flex-col gap-1' },
+    h('div', { className: 'text-xs font-medium' }, name),
     h(
       'div',
-      { className: 'flex items-baseline justify-between gap-2' },
-      h('span', { className: 'font-medium' }, name),
-      h(
-        'span',
-        { className: cn('text-xs tabular-nums', MUTED) },
-        t('laneMessages', num(lane.messages_built), num(lane.messages), num(lane.conversations))
-      )
+      { className: cn('text-xs tabular-nums', MUTED) },
+      t(line, num(lane.messages_built), num(lane.messages), num(lane.conversations))
     ),
     h(ProgressBar, { label: name, max: lane.messages, value: lane.messages_built }),
     h(
       'div',
       { className: cn('text-xs tabular-nums', MUTED) },
-      t('laneSummaries', num(lane.built), num(lane.summaries)),
+      lane.up_to_date ? t('laneUpToDate') : t('laneQueue', queued, asking, delayed),
       ' · ',
-      lane.up_to_date ? t('upToDate') : t('laneWork', num(lane.waiting), num(lane.asking))
-    ),
-    retrying &&
-      h(
-        'div',
-        { className: 'flex items-center gap-1 text-xs' },
-        h(StatusDot, { tone: 'warn' }),
-        h(
-          'span',
-          {},
-          t(
-            'laneRetry',
-            num(lane.retrying),
-            errorList([lane]) || t('noErrors'),
-            Number.isFinite(lane.next_retry_in) ? dur(lane.next_retry_in) : t('unknownTime'),
-            num(lane.most_failures)
-          )
-        )
-      )
+      t('laneEntries', num(lane.built), num(lane.summaries))
+    )
   )
 }
 
-function Overview({ status }) {
+function DetailsBody({ status }) {
   const t = usePluginI18n(ID)
   const imports = Array.isArray(status.imports) ? status.imports.slice(0, 50) : []
   const calls = status.calls || {}
 
-  return h(
-    'div',
-    { className: 'flex flex-col gap-3' },
-    h(
-      'div',
-      { className: 'text-xs tabular-nums' },
-      t('overall', num(status.built), num(status.summaries), num(status.messages))
-    ),
-    h(ProgressBar, { label: t('pageTitle'), max: status.summaries, value: status.built }),
-    h(Lane, { lane: status.lanes && status.lanes.live, name: t('laneLive') }),
-    h(Lane, { lane: status.lanes && status.lanes.import, name: t('laneImport') }),
+  return [
+    h(Lane, { key: 'live', lane: status.lanes && status.lanes.live, line: 'laneLiveLine', name: t('laneLive') }),
+    h(Lane, {
+      key: 'import',
+      lane: status.lanes && status.lanes.import,
+      line: 'laneImportLine',
+      name: t('laneImport')
+    }),
     imports.length > 0 &&
       h(
         'div',
-        { className: 'flex flex-col gap-1.5' },
-        h('div', { className: cn('text-xs font-medium', MUTED) }, t('importsTitle')),
+        { className: 'flex flex-col gap-1.5', key: 'sources' },
+        h('div', { className: 'text-xs font-medium' }, t('importsTitle')),
         imports.map((row, index) =>
           h(
             'div',
             { className: 'flex flex-col gap-1', key: index },
             h(
               'div',
-              { className: 'text-xs tabular-nums' },
+              { className: cn('text-xs tabular-nums', MUTED) },
               t(
                 'importRow',
                 sourceLabel(row.source),
@@ -474,73 +606,188 @@ function Overview({ status }) {
       ),
     h(
       'div',
-      { className: cn('text-xs tabular-nums', MUTED) },
-      t('calls', num(calls.logical_jobs), (num(calls.request_bytes) / 1000).toFixed(1))
+      { className: cn('text-xs tabular-nums', MUTED), key: 'calls' },
+      t('calls', num(calls.logical_jobs), bytes(calls.request_bytes))
     )
+  ]
+}
+
+// Error labels over all lanes, as `RuntimeError · HTTP 429 ×3`.
+function ErrorDetails({ lanes }) {
+  const t = usePluginI18n(ID)
+  const total = {}
+
+  for (const lane of lanes) {
+    for (const [label, count] of Object.entries(lane.errors || {})) {
+      const key = clip(String(label), 80)
+
+      total[key] = (total[key] || 0) + num(count)
+    }
+  }
+
+  const rows = Object.entries(total).slice(0, 6)
+  const most = Math.max(0, ...lanes.map(lane => num(lane.most_failures)))
+
+  return h(
+    Disclosure,
+    { label: t('errorDetails') },
+    rows.length === 0
+      ? h('div', { className: cn('text-xs', MUTED), key: 'none' }, t('noErrors'))
+      : rows.map(([label, count]) => {
+          const { type, status } = parseErrorLabel(label)
+
+          return h('div', { className: cn(MONO, MUTED), key: label }, t('errorLine', type, status, count))
+        }),
+    most > 0 && h('div', { className: cn('text-xs', MUTED), key: 'most' }, t('errorMost', most))
+  )
+}
+
+// Retry now: POST /retry, then say what happened in a fixed sentence.
+function RetryNow({ lanes, refresh }) {
+  const t = usePluginI18n(ID)
+  const [pending, setPending] = useState(false)
+  const [result, setResult] = useState(null)
+  const retryIn = soonest(lanes)
+
+  const run = async () => {
+    setPending(true)
+    const answer = await call('/retry', null, { method: 'POST', body: {} })
+
+    setResult(answer)
+    setPending(false)
+
+    if (answer.ok && refresh) {
+      refresh()
+    }
+  }
+
+  let message = ''
+
+  if (result && result.ok) {
+    message = num(result.rearmed) > 0 ? t('retryOk', num(result.rearmed)) : t('retryNothing')
+  } else if (result && result.error === 'not_running') {
+    message = t('retryNotRunning', retryIn === null ? t('unknownTime') : wait(retryIn))
+  } else if (result) {
+    const known = result.error === 'storage_refused' || result.error === 'unavailable'
+
+    message = t(`retryError.${known ? result.error : 'other'}`)
+  }
+
+  return h(
+    'div',
+    { className: 'flex flex-wrap items-center gap-2' },
+    h(
+      Button,
+      { disabled: pending, onClick: run, size: 'sm', title: t('retryTitle'), variant: 'secondary' },
+      pending ? t('retryBusy') : t('retryNow')
+    ),
+    h('span', { 'aria-live': 'polite', className: cn('text-xs', PRIMARY), role: 'status' }, message)
+  )
+}
+
+function Overview({ status, refresh }) {
+  const t = usePluginI18n(ID)
+  const lanes = lanesOf(status)
+  const built = sum(lanes, 'messages_built')
+  const messages = sum(lanes, 'messages')
+  const retrying = sum(lanes, 'retrying')
+  const done = lanes.length > 0 && lanes.every(l => l.up_to_date)
+
+  if (messages === 0) {
+    return h('div', { className: cn('text-xs', MUTED) }, t('emptyMemory'))
+  }
+
+  const retryIn = soonest(lanes)
+
+  return h(
+    'div',
+    { className: 'flex flex-col gap-3' },
+    done
+      ? h('div', { className: cn('text-sm font-medium', PRIMARY) }, t('upToDate', messages))
+      : h(
+          'div',
+          { className: 'flex flex-col gap-2' },
+          h(
+            'div',
+            { className: 'flex items-baseline justify-between gap-2' },
+            h('span', { className: cn('text-sm font-medium tabular-nums', PRIMARY) }, t('progress', built, messages)),
+            h('span', { className: cn('text-xs tabular-nums', MUTED) }, t('percent', pctOf(built, messages)))
+          ),
+          h(ProgressBar, { label: t('progress', built, messages), max: messages, thick: true, value: built })
+        ),
+    retrying > 0 &&
+      h(
+        'div',
+        { className: 'flex flex-col gap-2' },
+        h(
+          'div',
+          { className: cn('flex items-center gap-1.5 text-sm', PRIMARY) },
+          h(Codicon, { name: 'warning', size: '0.875rem' }),
+          t('delayed', retrying, retryIn === null ? t('unknownTime') : wait(retryIn))
+        ),
+        h(RetryNow, { lanes, refresh }),
+        h(ErrorDetails, { lanes })
+      ),
+    h(Disclosure, { label: t('details') }, h(DetailsBody, { status }))
   )
 }
 
 // -- explorer: search --------------------------------------------------------
 
-function SearchPart({ q, cursor, last, onMore }) {
+function Hit({ hit }) {
   const t = usePluginI18n(ID)
+  const id = num(hit.id)
+
+  return h(
+    'button',
+    {
+      className: cn('flex flex-col gap-0.5 rounded px-1.5 py-1 text-left hover:bg-(--chrome-action-hover)', FOCUS_RING),
+      onClick: () => openNode(id, 1),
+      title: t('openMessage'),
+      type: 'button'
+    },
+    h(
+      'span',
+      { className: cn('flex flex-wrap items-center gap-1.5 text-xs', MUTED) },
+      h('span', { className: cn('font-medium', PRIMARY) }, hit.title ? clip(String(hit.title), 80) : t('untitled')),
+      dots([fmt(DATE_TIME, hit.date) || t('noDate'), hit.role && cap(clip(String(hit.role), 24))]),
+      h(Pill, { kind: hitOrigin(hit.origin) })
+    ),
+    h('span', { className: cn('whitespace-pre-wrap break-words text-xs', PRIMARY) }, String(hit.preview ?? ''))
+  )
+}
+
+// One page of hits; "Older results" renders the next page below it, so the last page knows the total.
+function SearchPart({ q, cursor, before }) {
+  const t = usePluginI18n(ID)
+  const [older, setOlder] = useState(null)
   const query = useApi(['search', q, cursor || ''], '/search', { cursor, limit: 20, q }, 0)
 
   return h(Gate, { data: query.data }, data => {
     const results = Array.isArray(data.results) ? data.results : []
     const more = typeof data.next_cursor === 'string' ? data.next_cursor : null
+    const total = before + results.length
+    const count = text => h('div', { className: cn('text-xs', MUTED), role: 'status' }, text)
 
     return h(
       'div',
       { className: 'flex flex-col gap-1' },
-      results.length === 0 && !cursor && h('div', { className: cn('text-xs', MUTED) }, t('noResults')),
-      results.map(hit =>
-        h(
-          'button',
-          {
-            className: 'flex flex-col gap-0.5 rounded px-1.5 py-1 text-left hover:bg-(--chrome-action-hover)',
-            key: `${hit.id}`,
-            onClick: () => openNode(num(hit.id), 1),
-            title: t('openMessage'),
-            type: 'button'
-          },
-          h(
-            'span',
-            { className: cn(MONO, MUTED) },
-            dots([
-              `${num(hit.id)}+1`,
-              String(hit.conversation ?? ''),
-              String(hit.date ?? t('noDate')),
-              String(hit.role ?? ''),
-              hit.name && clip(String(hit.name), 60)
-            ])
-          ),
-          h('span', { className: 'whitespace-pre-wrap break-words text-xs' }, String(hit.preview ?? ''))
-        )
-      ),
+      before === 0 && results.length === 0 && h('div', { className: cn('text-xs', MUTED) }, t('noResults')),
+      before === 0 && older === null && results.length > 0 && count(t('matches', total, Boolean(more))),
+      results.map(hit => h(Hit, { hit, key: `${hit.id}` })),
       num(data.restricted_skipped) > 0 &&
         h('div', { className: cn('text-xs', MUTED) }, t('restrictedSkipped', num(data.restricted_skipped))),
-      last && more && h(Button, { onClick: () => onMore(more), size: 'sm', variant: 'secondary' }, t('olderResults'))
+      older === null && more
+        ? h(
+            Button,
+            { className: 'w-fit', onClick: () => setOlder(more), size: 'sm', variant: 'secondary' },
+            t('olderResults')
+          )
+        : null,
+      older !== null && h(SearchPart, { before: total, cursor: older, q }),
+      before > 0 && older === null && count(t('matches', total, Boolean(more)))
     )
   })
-}
-
-function SearchResults({ q }) {
-  const [cursors, setCursors] = useState([null])
-
-  return h(
-    'div',
-    { className: 'flex flex-col gap-1' },
-    cursors.map((cursor, index) =>
-      h(SearchPart, {
-        cursor,
-        key: `${cursor}`,
-        last: index === cursors.length - 1,
-        onMore: next => setCursors(list => (list.includes(next) ? list : [...list, next])),
-        q
-      })
-    )
-  )
 }
 
 function SearchPanel() {
@@ -548,6 +795,11 @@ function SearchPanel() {
   const q = useValue($search)
   const [draft, setDraft] = useState(q)
   const go = () => $search.set(draft.trim().slice(0, 500))
+
+  const clear = () => {
+    setDraft('')
+    $search.set('')
+  }
 
   return h(
     'div',
@@ -562,110 +814,99 @@ function SearchPanel() {
         onKeyDown: event => {
           if (event.key === 'Enter') {
             go()
+          } else if (event.key === 'Escape') {
+            clear()
           }
         },
         placeholder: t('searchPlaceholder'),
         value: draft
       }),
-      h(Button, { onClick: go, size: 'sm', variant: 'secondary' }, t('search'))
+      h(Button, { onClick: go, size: 'sm', variant: 'secondary' }, t('search')),
+      (draft || q) && h(Button, { onClick: clear, size: 'sm', variant: 'text' }, t('clearSearch'))
     ),
-    q ? h(SearchResults, { key: q, q }) : null
+    q ? h(SearchPart, { before: 0, cursor: null, key: q, q }) : null
   )
 }
 
-// -- explorer: tree ----------------------------------------------------------
+// -- explorer: reader --------------------------------------------------------
 
-function Legend({ items }) {
-  const t = usePluginI18n(ID)
-
-  if (!Array.isArray(items) || items.length === 0) {
-    return null
-  }
-
-  return h(
-    'div',
-    { className: cn('mt-1 flex flex-col gap-0.5 text-[0.6875rem]', MUTED) },
-    items
-      .slice(0, 50)
-      .map(c =>
-        h(
-          'div',
-          { className: 'break-words', key: String(c.tag) },
-          t(
-            'legendRow',
-            String(c.tag),
-            c.title ? clip(String(c.title), 120) : t('untitled'),
-            String(c.first ?? t('noDate')),
-            String(c.last ?? t('noDate'))
-          )
-        )
-      )
-  )
-}
-
-function StateBadge({ line }) {
-  const t = usePluginI18n(ID)
-  let label
-
-  if (line.state === 'built') {
-    label = line.called === false ? t('stateVerbatim') : t('stateBuilt')
-  } else if (line.state === 'asking') {
-    label = t('stateAsking')
-  } else if (line.state === 'retrying') {
-    label = t('stateRetrying', dur(line.retry_in), clip(String(line.error || '?'), 60), num(line.failures))
-  } else if (line.state === 'queued') {
-    label = t('stateQueued')
-  } else {
-    label = t('stateWaiting')
-  }
-
-  return h('span', { className: BADGE }, line.state === 'retrying' && h(StatusDot, { tone: 'warn' }), label)
-}
-
-function MessagePart({ id, at, first, last, onMore }) {
+function MessagePart({ id, at, first, last, loaded, onMore }) {
   const t = usePluginI18n(ID)
   const query = useApi(['message', id, at], '/message', { at, id }, 0)
 
   return h(Gate, { data: query.data }, data => {
     const omitted = Array.isArray(data.omitted_keys) ? data.omitted_keys.slice(0, 10).map(String).join(', ') : ''
     const next = Number.isInteger(data.next_at) ? data.next_at : null
+    const content = String(data.content ?? '')
+
+    loaded.current[at] = content
 
     return h(
       'div',
-      { className: 'flex flex-col gap-1' },
+      { className: 'flex flex-col gap-2' },
       first &&
         h(
           'div',
-          { className: cn(MONO, MUTED) },
-          dots([
-            String(data.role ?? ''),
-            String(data.conversation ?? ''),
-            String(data.date ?? t('noDate')),
-            String(data.origin ?? ''),
-            data.name && clip(String(data.name), 60),
-            t('msgChars', num(data.chars))
-          ])
+          { className: 'flex flex-col gap-1' },
+          h(
+            'div',
+            { className: cn('text-base font-semibold', PRIMARY) },
+            data.title ? clip(String(data.title), 160) : t('untitled')
+          ),
+          h(
+            'div',
+            { className: cn('flex flex-wrap items-center gap-1.5 text-xs', MUTED) },
+            dots([cap(clip(String(data.role ?? ''), 24)), fmt(DATE_TIME, data.date) || t('noDate')]),
+            h(Pill, { kind: hitOrigin(data.origin) }),
+            h('span', { className: MONO }, t('conversationTag', clip(String(data.conversation ?? ''), 16))),
+            h(CopyButton, {
+              appearance: 'inline',
+              label: t('copyMessage'),
+              text: () =>
+                Object.keys(loaded.current)
+                  .map(Number)
+                  .sort((a, b) => a - b)
+                  .map(key => loaded.current[key])
+                  .join('')
+            })
+          )
         ),
       h(
-        'pre',
-        { className: cn(MONO, 'm-0 whitespace-pre-wrap break-words rounded bg-(--ui-bg-quaternary) p-2') },
-        String(data.content ?? '')
+        'div',
+        {
+          className: cn('font-sans text-sm leading-relaxed whitespace-pre-wrap break-words', PRIMARY),
+          style: { maxWidth: '70ch' }
+        },
+        content
       ),
+      first && h('div', { className: cn('text-xs', MUTED) }, t('msgChars', num(data.chars))),
       first && omitted && h('div', { className: cn('text-xs', MUTED) }, t('omitted', omitted)),
       last &&
         data.has_more &&
         next !== null &&
-        h(Button, { onClick: () => onMore(next), size: 'sm', variant: 'secondary' }, t('loadMore'))
+        h(Button, { className: 'w-fit', onClick: () => onMore(next), size: 'sm', variant: 'secondary' }, t('loadMore'))
     )
   })
 }
 
-function MessageView({ id }) {
+function Reader({ id }) {
+  const t = usePluginI18n(ID)
   const [pages, setPages] = useState([0])
+  const loaded = useRef({})
 
   return h(
-    'div',
-    { className: 'flex flex-col gap-1 py-1' },
+    'section',
+    {
+      'aria-label': t('readerTitle'),
+      className: 'flex flex-col gap-3 rounded border border-(--ui-stroke-secondary) p-3',
+      style: { alignSelf: 'start', maxHeight: '85vh', overflowY: 'auto', position: 'sticky', top: 0 }
+    },
+    h(
+      'div',
+      { className: 'flex items-center justify-between gap-2' },
+      h('span', { className: cn('text-xs font-medium', MUTED) }, t('readerTitle')),
+      h(Button, { onClick: () => $reader.set(null), size: 'xs', variant: 'text' }, t('closeReader'))
+    ),
     pages.map((at, index) =>
       h(MessagePart, {
         at,
@@ -673,33 +914,90 @@ function MessageView({ id }) {
         id,
         key: at,
         last: index === pages.length - 1,
+        loaded,
         onMore: next => setPages(list => (list.includes(next) ? list : [...list, next]))
       })
     )
   )
 }
 
-function Children({ id, n, focus }) {
-  const query = useApi(['children', id, n], '/children', { id, n }, POLL_MS)
+// -- explorer: tree ----------------------------------------------------------
 
-  return h(Gate, { data: query.data }, data =>
-    h(
-      'div',
-      { className: 'flex flex-col' },
-      (Array.isArray(data.lines) ? data.lines : []).map(line => h(Line, { focus, key: `${line.id}+${line.n}`, line })),
-      h(Legend, { items: data.conversations })
-    )
-  )
+const TreeContext = createContext(null)
+
+// Arrow keys walk the rows of the tree; Enter and Space press the focused row (it is a button).
+function treeKey(event, { ctx, key, leaf, level, open }) {
+  const root = ctx.treeRef.current
+  const items = root ? Array.from(root.querySelectorAll('[role="treeitem"]')) : []
+  const index = items.indexOf(event.currentTarget)
+  const levelOf = item => Number(item.getAttribute('aria-level'))
+
+  const go = target => {
+    event.preventDefault()
+
+    if (items[target]) {
+      items[target].focus()
+    }
+  }
+
+  if (event.key === 'ArrowDown') {
+    go(Math.min(index + 1, items.length - 1))
+  } else if (event.key === 'ArrowUp') {
+    go(Math.max(index - 1, 0))
+  } else if (event.key === 'Home') {
+    go(0)
+  } else if (event.key === 'End') {
+    go(items.length - 1)
+  } else if (event.key === 'ArrowRight' && !leaf) {
+    event.preventDefault()
+
+    if (!open) {
+      ctx.toggle(key)
+    } else if (items[index + 1] && levelOf(items[index + 1]) === level + 1) {
+      go(index + 1)
+    }
+  } else if (event.key === 'ArrowLeft') {
+    if (open) {
+      event.preventDefault()
+      ctx.toggle(key)
+    } else {
+      go(items.findLastIndex((item, i) => i < index && levelOf(item) < level))
+    }
+  }
 }
 
-function Line({ line, focus }) {
+function StateBadge({ line }) {
   const t = usePluginI18n(ID)
+
+  if (line.state === 'built') {
+    return line.called === false ? h('span', { className: BADGE }, t('badgeVerbatim')) : null
+  }
+
+  if (line.state === 'retrying') {
+    return h('span', { className: BADGE }, h(StatusDot, { tone: 'warn' }), t('badgeRetrying', wait(line.retry_in)))
+  }
+
+  return h('span', { className: BADGE }, line.state === 'asking' ? t('badgeAsking') : t('badgePending'))
+}
+
+function Line({ line, level, parentText, titles }) {
+  const t = usePluginI18n(ID)
+  const ctx = useContext(TreeContext)
   const id = num(line.id)
   const n = num(line.n)
-  const target = Boolean(focus && focus.id === id && focus.n === n)
-  const [open, setOpen] = useState(Boolean(focus && within({ id, n }, focus)))
+  const key = keyOf(id, n)
+  const leaf = n < 2
+  const open = !leaf && ctx.open.has(key)
+  const target = Boolean(ctx.focus && ctx.focus.id === id && ctx.focus.n === n)
+  const selected = target || (leaf && ctx.reader === id)
+  const [hot, setHot] = useState(target)
   const ref = useRef(null)
   const text = typeof line.text === 'string' ? line.text : null
+  const verbatim = leaf && text !== null ? parseLeaf(text) : null
+  const body = verbatim ? verbatim.body : text
+  const repeat = body !== null && body === parentText
+  const title = verbatim && titles[verbatim.tag] ? clip(String(titles[verbatim.tag]), 80) : null
+  const when = leaf ? fmt(DATE_TIME, line.first || (verbatim && verbatim.date)) : dateRange(line.first, line.last)
 
   useEffect(() => {
     if (target && ref.current && ref.current.scrollIntoView) {
@@ -711,78 +1009,268 @@ function Line({ line, focus }) {
     'div',
     { className: 'flex flex-col', ref },
     h(
-      'button',
+      'div',
       {
-        'aria-expanded': open,
         className: cn(
-          'flex w-full items-start gap-2 rounded px-1.5 py-1 text-left hover:bg-(--chrome-action-hover)',
-          target && 'bg-(--ui-bg-quaternary)'
+          'flex items-start gap-1 rounded hover:bg-(--chrome-action-hover)',
+          selected && 'bg-(--ui-bg-quaternary)'
         ),
-        onClick: () => setOpen(value => !value),
-        type: 'button'
+        onBlur: event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) {
+            setHot(target)
+          }
+        },
+        onFocus: () => setHot(true),
+        onMouseEnter: () => setHot(true),
+        onMouseLeave: () => setHot(target)
       },
-      h(Codicon, { name: open ? 'chevron-down' : 'chevron-right', size: '0.75rem' }),
-      h('span', { className: cn('shrink-0', MONO, 'text-(--ui-text-secondary)') }, `${id}+${n}`),
-      h(StateBadge, { line }),
       h(
-        'span',
-        { className: cn('min-w-0 whitespace-pre-wrap break-words text-xs', text === null && MUTED) },
-        text === null ? t('noText') : text
-      )
+        'button',
+        {
+          'aria-expanded': leaf ? undefined : open,
+          'aria-level': level,
+          'aria-selected': selected,
+          className: cn('flex min-w-0 flex-1 items-start gap-2 rounded px-1.5 py-1 text-left', FOCUS_RING),
+          onClick: () => (leaf ? ctx.read(id, key) : ctx.toggle(key)),
+          onFocus: () => ctx.setActive(key),
+          onKeyDown: event => treeKey(event, { ctx, key, leaf, level, open }),
+          role: 'treeitem',
+          tabIndex: (ctx.active ?? ctx.first) === key ? 0 : -1,
+          type: 'button'
+        },
+        h(Codicon, { name: leaf ? 'comment' : open ? 'chevron-down' : 'chevron-right', size: '0.75rem' }),
+        h(
+          'span',
+          { className: 'flex min-w-0 flex-col gap-0.5' },
+          h(
+            'span',
+            { className: cn('flex flex-wrap items-center gap-1.5 text-xs', MUTED) },
+            dots([when || t('noDate'), verbatim ? cap(clip(verbatim.role, 24)) : t('msgs', n), title]),
+            h(Pill, { kind: originOf(line.imported, n) }),
+            h(StateBadge, { line })
+          ),
+          h(
+            'span',
+            {
+              className: cn('whitespace-pre-wrap break-words text-xs', repeat ? cn('italic', MUTED) : PRIMARY)
+            },
+            body === null ? t('pending', t('msgs', n), leaf ? t('hintRead') : t('hintBrowse')) : body
+          )
+        )
+      ),
+      hot
+        ? h(CopyButton, {
+            appearance: 'inline',
+            children: key,
+            className: cn(MONO, MUTED),
+            label: t('copyId', key),
+            text: key
+          })
+        : h('span', { className: cn('shrink-0 px-1.5 py-0.5', MONO, MUTED) }, key)
     ),
     open &&
-      h(
-        'div',
-        { className: 'ml-4 border-l border-(--ui-stroke-secondary) pl-2' },
-        n >= 2 ? h(Children, { focus, id, n }) : h(MessageView, { id })
-      )
+      h('div', { className: 'ml-4 border-l border-(--ui-stroke-secondary) pl-2' }, h(Children, { id, level, n, text }))
   )
 }
 
-function Tree({ focus }) {
-  const t = usePluginI18n(ID)
-  const query = useApi(['roots'], '/roots', null, POLL_MS)
+const titlesOf = conversations => {
+  const titles = {}
+
+  for (const c of Array.isArray(conversations) ? conversations : []) {
+    titles[String(c.tag)] = c.title
+  }
+
+  return titles
+}
+
+function Children({ id, n, level, text }) {
+  const query = useApi(['children', id, n], '/children', { id, n }, POLL_MS)
 
   return h(Gate, { data: query.data }, data => {
-    const lines = Array.isArray(data.lines) ? data.lines : []
-    const covered = !focus || lines.some(line => within({ id: num(line.id), n: num(line.n) }, focus))
+    const titles = titlesOf(data.conversations)
 
     return h(
       'div',
-      { className: 'flex flex-col gap-1' },
-      h('div', { className: cn('text-xs font-medium', MUTED) }, t('treeTitle', num(data.messages))),
-      focus &&
-        h(
-          'div',
-          { className: 'flex items-center gap-2 text-xs' },
-          h('span', {}, t('focused', focus.id, focus.n)),
-          !covered && h('span', { className: MUTED }, t('focusMissing')),
-          h(Button, { onClick: () => $focus.set(null), size: 'xs', variant: 'text' }, t('clear'))
-        ),
-      lines.length === 0 && h('div', { className: cn('text-xs', MUTED) }, t('emptyTree')),
-      lines.map(line => h(Line, { focus, key: `${line.id}+${line.n}`, line })),
-      h(Legend, { items: data.conversations })
+      { className: 'flex flex-col', role: 'none' },
+      (Array.isArray(data.lines) ? data.lines : []).map(line =>
+        h(Line, { key: keyOf(line.id, line.n), level: level + 1, line, parentText: text, titles })
+      )
     )
   })
 }
 
+function Breadcrumb({ lines, current, onReveal, onRoot }) {
+  const t = usePluginI18n(ID)
+  const here = current ? { id: Number(current.split('+')[0]), n: Number(current.split('+')[1]) } : null
+  const root = here && lines.find(line => within({ id: num(line.id), n: num(line.n) }, here))
+  const crumbs = here ? ancestry(here.id, here.n, root ? num(root.n) : here.n) : []
+
+  return h(
+    'nav',
+    { 'aria-label': t('breadcrumb'), className: 'flex flex-wrap items-center gap-1 text-xs' },
+    h(
+      'button',
+      {
+        className: cn('rounded px-1', crumbs.length ? MUTED : PRIMARY, FOCUS_RING),
+        onClick: onRoot,
+        type: 'button'
+      },
+      t('crumbRoot')
+    ),
+    crumbs.map((crumb, index) =>
+      h(
+        'span',
+        { className: 'flex items-center gap-1', key: keyOf(crumb.id, crumb.n) },
+        h(Codicon, { name: 'chevron-right', size: '0.625rem' }),
+        h(
+          'button',
+          {
+            'aria-current': index === crumbs.length - 1 ? 'location' : undefined,
+            className: cn('rounded px-1', MONO, index === crumbs.length - 1 ? PRIMARY : MUTED, FOCUS_RING),
+            onClick: () => onReveal(crumb),
+            type: 'button'
+          },
+          keyOf(crumb.id, crumb.n)
+        )
+      )
+    )
+  )
+}
+
+const openPath = (id, n) => new Set(ancestry(id, n, MAX_ROW_N).map(c => keyOf(c.id, c.n)))
+
+function Tree({ focus }) {
+  const t = usePluginI18n(ID)
+  const query = useApi(['roots'], '/roots', null, POLL_MS)
+  const reader = useValue($reader)
+  const treeRef = useRef(null)
+  const [open, setOpen] = useState(() => (focus ? openPath(focus.id, focus.n) : new Set()))
+  const [current, setCurrent] = useState(focus ? keyOf(focus.id, focus.n) : null)
+  const [active, setActive] = useState(null)
+
+  const toggle = key => {
+    const next = new Set(open)
+
+    if (!next.delete(key)) {
+      next.add(key)
+      setCurrent(key)
+    }
+
+    setOpen(next)
+  }
+
+  const read = (id, key) => {
+    setCurrent(key)
+    $reader.set(id)
+  }
+
+  const collapse = () => {
+    setOpen(new Set())
+    setCurrent(null)
+
+    if ($focus.get()) {
+      $focus.set(null)
+    }
+  }
+
+  // A breadcrumb shows a line: open the way down to it, and read it when it is a message.
+  const reveal = crumb => {
+    setOpen(openPath(crumb.id, crumb.n))
+    setCurrent(keyOf(crumb.id, crumb.n))
+
+    if (crumb.n === 1) {
+      $reader.set(crumb.id)
+    }
+  }
+
+  return h(Gate, { data: query.data }, data => {
+    const lines = Array.isArray(data.lines) ? data.lines : []
+    const first = lines.length ? keyOf(lines[0].id, lines[0].n) : null
+    const covered = !focus || lines.some(line => within({ id: num(line.id), n: num(line.n) }, focus))
+    const titles = titlesOf(data.conversations)
+
+    return h(
+      TreeContext.Provider,
+      { value: { active, first, focus, open, read, reader, setActive, toggle, treeRef } },
+      h(
+        'div',
+        { className: 'flex min-w-0 flex-col gap-1' },
+        h(
+          'div',
+          { className: 'flex items-center justify-between gap-2' },
+          h('div', { className: cn('text-xs font-medium', MUTED) }, t('treeTitle', num(data.messages))),
+          h(Button, { onClick: collapse, size: 'xs', variant: 'text' }, t('collapseAll'))
+        ),
+        h(Breadcrumb, { current, lines, onReveal: reveal, onRoot: collapse }),
+        focus && !covered && h('div', { className: cn('text-xs', MUTED) }, t('focusMissing')),
+        lines.length === 0 && h('div', { className: cn('text-xs', MUTED) }, t('emptyTree')),
+        h(
+          'div',
+          { className: 'flex flex-col', ref: treeRef, role: 'tree' },
+          lines.map(line => h(Line, { key: keyOf(line.id, line.n), level: 1, line, parentText: null, titles }))
+        )
+      )
+    )
+  })
+}
+
+// -- explorer: page ----------------------------------------------------------
+
 function Page() {
   const t = usePluginI18n(ID)
   const focus = useValue($focus)
+  const reader = useValue($reader)
+  const last = useValue($lastGood)
   const query = useStatus()
+  const answer = query.data
+
+  useEffect(() => {
+    $onPage.set(true)
+
+    return () => $onPage.set(false)
+  }, [])
+
+  // While Hermes does not answer, keep showing the last status, labelled with when it was true.
+  const stale = Boolean(answer && !answer.ok && last && STALE_ERRORS.includes(answer.error))
+  const status = answer && answer.ok ? answer : stale ? last.status : null
 
   return h(
     'div',
-    { className: 'flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 text-sm' },
-    h('div', { className: 'text-base font-medium' }, t('pageTitle')),
-    h(Gate, { data: query.data }, status =>
-      h(
-        'div',
-        { className: 'flex flex-col gap-4' },
-        h(Overview, { status }),
-        h(SearchPanel, {}),
-        h(Tree, { focus, key: focus ? focus.seq : 0 })
-      )
+    { className: 'h-full min-h-0 overflow-y-auto p-4 text-sm' },
+    h(
+      'div',
+      { className: 'mx-auto flex w-full flex-col gap-4', style: { maxWidth: '60rem' } },
+      h('h1', { className: 'text-base font-medium' }, t('pageTitle')),
+      stale &&
+        h(
+          'div',
+          { className: cn('flex items-center gap-1.5 text-xs', PRIMARY), role: 'status' },
+          h(Codicon, { name: 'warning', size: '0.75rem' }),
+          t(
+            'staleBanner',
+            answer.error === 'unreachable' ? t('unreachableShort') : t(errorKey(answer.error)),
+            fmt(CLOCK, last.at) || t('unknownTime')
+          )
+        ),
+      status
+        ? h(
+            'div',
+            { className: 'flex flex-col gap-4' },
+            h(Overview, { refresh: query.refetch, status }),
+            h(SearchPanel, {}),
+            h(
+              'div',
+              {
+                className: 'grid gap-4',
+                style: {
+                  gridTemplateColumns: `repeat(auto-fit, minmax(${reader === null ? '0' : '22rem'}, 1fr))`
+                }
+              },
+              h(Tree, { focus, key: focus ? focus.seq : 0 }),
+              reader !== null && h(Reader, { id: reader, key: reader })
+            )
+          )
+        : h(Gate, { data: answer }, () => null)
     )
   )
 }
@@ -803,7 +1291,7 @@ function NodeLink({ attrs, source }) {
     h(
       'button',
       {
-        className: cn(BADGE, 'cursor-pointer font-mono hover:text-foreground'),
+        className: cn(BADGE, 'cursor-pointer font-mono hover:text-foreground', FOCUS_RING),
         onClick: () => openNode(node.id, node.n),
         type: 'button'
       },
