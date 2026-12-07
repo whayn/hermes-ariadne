@@ -1255,8 +1255,9 @@ function Line({ line, level, parentText, parentPreview, titles }) {
   const named = Array.isArray(line.titles) ? line.titles.find(name => typeof name === 'string' && name) : null
   const legend = verbatim && titles[verbatim.tag] ? titles[verbatim.tag] : named
   const quoted = line.preview && typeof line.preview.text === 'string' ? line.preview : null
-  // a group starts with its first child's first message: quote it once, at the top
-  const preview = quoted && quoted.text !== parentPreview ? quoted : null
+  // a group starts with its first child's first message: quote it once, at the top (a leaf
+  // is that message, so it always shows it)
+  const preview = quoted && (leaf || quoted.text !== parentPreview) ? quoted : null
 
   const meta = rowMeta(t, line, {
     date: leaf ? fmt(DATE_TIME, line.first || (verbatim && verbatim.date)) : null,

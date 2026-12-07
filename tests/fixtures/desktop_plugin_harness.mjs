@@ -1156,6 +1156,15 @@ test('a group quotes its first message once: children starting with the same mes
   assert.ok(!same.includes(quote) && same.endsWith('Expand to browse'), same)
   assert.ok(other.includes('(old export 8) question 0 about a SQL query'), other)
   await view.unmount()
+  // constructed: a one-message line under a group quoting it still shows its own text
+  reset()
+  Object.assign(state.fixtures.roots.lines[0], { n: 2 })
+  state.fixtures.children_0_2.lines[0].preview = structuredClone(state.fixtures.roots.lines[0].preview)
+  Object.assign(state.fixtures.children_0_2.lines[0], { text: null, state: 'waiting' })
+  const small = await mount(route().render())
+  await click(items(small.container)[0])
+  assert.ok(items(small.container)[1].textContent.includes(quote), items(small.container)[1].textContent)
+  await small.unmount()
 })
 
 test('the tree is walkable with the arrow keys and Enter', { skip: skipDom }, async () => {
