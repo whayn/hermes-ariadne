@@ -4,7 +4,7 @@ What the plugin does for you is summarized in the [README](../README.md). This
 guide is the reference: how the view and tools work, what summaries cost,
 settings, install details, storage and the real-model test results.
 
-One Hermes plugin, `ariadne-memory` (called `ariadne` up to v0.3, see
+One Hermes plugin, `ariadne-memory` (formerly `ariadne`, see
 [Upgrading from the `ariadne` plugin name](#upgrading-from-the-ariadne-plugin-name)),
 that you select in **both** settings slots:
 

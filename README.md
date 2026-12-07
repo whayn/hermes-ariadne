@@ -67,7 +67,7 @@ hermes config set context.engine ariadne
 ```
 
 The plugin is named `ariadne-memory` (the engine keeps the name `ariadne`). It
-was called `ariadne` up to v0.3: a profile set up with that name needs the
+used to be called `ariadne`: if `hermes plugins list` shows `ariadne`, follow the
 [upgrade steps](docs/plugin.md#upgrading-from-the-ariadne-plugin-name). An
 unrelated plugin named `ariadne` exists; do not install it by mistake.
 `/ariadne-memory` (or `/tree`) in a chat and `hermes ariadne-memory status` in a
