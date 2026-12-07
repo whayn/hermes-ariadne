@@ -696,7 +696,8 @@ class TreeStore:
         """``{part: facts}`` for parts inside the log, in one snapshot. Facts: ``first`` and
         ``last`` (earliest and latest stored date; log order is not date order, imports keep
         their own dates), ``undated`` and ``imported`` message counts, ``conversations``,
-        ``titles`` (up to ``names`` conversation titles, most messages first) and
+        ``titles`` (up to ``names`` conversation titles, most messages first, then in log
+        order) and
         ``sources`` (up to ``names`` distinct import sources)."""
         parts = [_part(part) for part in parts]
         found = {}
@@ -713,12 +714,13 @@ class TreeStore:
                 if rows != part.count:
                     continue
                 per = conn.execute(
-                    "SELECT l.session_id, count(*), s.title, s.source, s.origin FROM log l "
+                    "SELECT l.session_id, count(*), s.title, s.source, s.origin, "
+                    "min(l.position) FROM log l "
                     "LEFT JOIN sessions s ON s.session_id=l.session_id "
                     "WHERE l.position>=? AND l.position<? GROUP BY l.session_id",
                     bounds,
                 ).fetchall()
-                ranked = sorted(per, key=lambda row: (-row[1], row[0]))
+                ranked = sorted(per, key=lambda row: (-row[1], row[5]))  # ties: log order
                 titles = [row[2] for row in ranked if isinstance(row[2], str) and row[2]][:names]
                 sources = sorted(
                     {row[3] for row in per if row[4] == "import" and isinstance(row[3], str)}

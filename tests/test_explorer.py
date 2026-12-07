@@ -503,28 +503,25 @@ def test_lines_name_their_conversations_sources_and_undated_messages(home, log):
     from hermes_ariadne.importer import Importer
 
     imp = Importer(home)
-    imp.import_batch("a", [{"role": "user", "content": f"a{i}"} for i in range(3)], title="Alpha",
-                     source={"file": "one.json"})  # fmt: skip
+    one, two = {"file": "one.json"}, {"file": "two.json"}
     imp.import_batch(
-        "b", [{"role": "user", "content": "b"}], title="Beta", source={"file": "two.json"}
+        "a", [{"role": "user", "content": f"a{i}"} for i in range(3)], title="Alpha", source=one
     )
+    imp.import_batch("b", [{"role": "user", "content": "b"}], title="Beta", source=two)
+    imp.import_batch("c", [{"role": "user", "content": "c"}], title="Gamma", source=two)
     log.add("live", session="live-1")
-    log.add("live again", session="live-1")
     log.add("other", session="live-2")
     log.add("other again", session="live-2")
-    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
-        conn.execute("UPDATE log SET date=NULL WHERE position IN (0, 1, 2, 3)")
     (block,) = explorer.roots(ro(home))["lines"]  # 8 messages, one line
-    assert block["conversations"] == 4 and block["undated"] == 4
-    assert block["titles"] == ["Alpha", "Beta"]  # titled conversations, most messages first
-    assert sorted(block["sources"]) == ['{"file":"one.json"}', '{"file":"two.json"}']
+    assert block["conversations"] == 5 and block["undated"] == 5  # imports had no timestamps
+    # titled conversations, most messages first, ties in log order (Beta before Gamma)
+    assert block["titles"] == ["Alpha", "Beta"]
+    assert block["sources"] == ['{"file":"one.json"}', '{"file":"two.json"}']
     left, right = explorer.children(ro(home), 0, 8)["lines"]
-    assert (left["conversations"], left["undated"], left["sources"]) == (
-        2,
-        4,
-        sorted(left["sources"]),
-    )
-    assert (right["conversations"], right["undated"], right["sources"]) == (2, 0, [])
+    assert (left["conversations"], left["undated"], left["titles"]) == (2, 4, ["Alpha", "Beta"])
+    assert left["sources"] == ['{"file":"one.json"}', '{"file":"two.json"}']
+    assert (right["conversations"], right["undated"]) == (3, 1)
+    assert (right["titles"], right["sources"]) == (["Gamma"], ['{"file":"two.json"}'])
 
 
 def test_lines_without_a_summary_preview_their_first_readable_message(home, log):
