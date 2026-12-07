@@ -74,8 +74,7 @@ def _home():
     return Path(get_hermes_home()).absolute()
 
 
-# Known refusals by (module, exception class): looked up in the loaded modules, so a
-# failure while loading them still maps (to ``unavailable``).
+# Known refusals by (module, exception class) of the package.
 _KNOWN = (
     ("private_paths", "StorageRefused", "storage_refused"),
     ("tree_store", "StoreNotReady", "not_ready"),
@@ -86,12 +85,13 @@ _KNOWN = (
 
 def _code(exc):
     """The fixed code for a failure; unexpected ones are logged by type only."""
+    # By class name and module suffix along the class hierarchy: the backend's copy of
+    # the package and the engine's (``hermes_plugins.<slug>.src.hermes_ariadne`` when
+    # Hermes loads the plugin; ``/retry`` runs its builder) define different classes.
+    names = {(kind.__module__.rpartition(".")[2], kind.__name__) for kind in type(exc).__mro__}
     for module, name, code in _KNOWN:
-        # this file's copy of the package, or the engine's (``/retry`` runs its builder)
-        for package in (_PACKAGE, "hermes_ariadne"):
-            kind = getattr(sys.modules.get(f"{package}.{module}"), name, None)
-            if isinstance(kind, type) and isinstance(exc, kind):
-                return code
+        if (module, name) in names:
+            return code
     if isinstance(exc, (ValueError, TypeError)):
         return "invalid_argument"
     # never the message: it can hold paths or archived text

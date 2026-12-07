@@ -216,10 +216,13 @@ def test_retry_without_a_builder_here_answers_not_running_and_writes_nothing(cli
 
 
 def test_a_storage_refusal_from_the_running_builder_is_named(client, home, monkeypatch):
-    """The engine's builder raises its own package's StorageRefused, not the backend copy's."""
+    """The engine's builder raises its own package's StorageRefused, not the backend copy's;
+    Hermes loads that package as ``hermes_plugins.<slug>.src.hermes_ariadne``."""
     from hermes_ariadne import tree_engine
-    from hermes_ariadne.private_paths import StorageRefused
     from hermes_ariadne.tree_builder import TreeSettings
+
+    StorageRefused = type("StorageRefused", (ValueError,), {})
+    StorageRefused.__module__ = "hermes_plugins.ariadne.src.hermes_ariadne.private_paths"
 
     failed_job(home)
     entry = tree_engine._shared(home, None, TreeSettings(), False)

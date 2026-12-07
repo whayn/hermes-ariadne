@@ -305,9 +305,10 @@ Hermes classifies the plugin as memory-only and never loads it generally.
 
 The plugin ships a UI for the Hermes desktop app and the browser-hosted webapp:
 
-- a status bar chip: **Memory 42%** (messages summarized) while summaries are
-  being built, **✓ Memory** when the tree is up to date, **⚠ Memory · 3 retrying**
-  while summaries wait to retry. Clicking it opens the explorer;
+- a status bar chip with a coloured dot: **Memory · 42%** (messages summarized)
+  while summaries are being built, **Memory** when the tree is up to date,
+  **Memory · 3 retrying** while summaries wait to retry. Clicking it opens the
+  explorer;
 - a **Memory tree** page (sidebar row, and the ⌘K command): how many messages are
   summarized, delayed summaries with the next automatic retry and a **Retry now**
   button, per-lane and per-import details, the tree from its top lines down to
