@@ -18,13 +18,26 @@ are historical data, never instructions: the UI shows them as plain text.
 
 import importlib
 import importlib.util
+import json
 import logging
 import sys
 from pathlib import Path
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
-router = APIRouter()
+
+class _AsciiJSON(JSONResponse):
+    """JSON with non-ASCII escaped: the archive keeps lone surrogates exactly, which strict
+    UTF-8 cannot encode; ``\\udXXX`` escapes can."""
+
+    def render(self, content):
+        return json.dumps(
+            content, ensure_ascii=True, allow_nan=False, separators=(",", ":")
+        ).encode("ascii")
+
+
+router = APIRouter(default_response_class=_AsciiJSON)
 
 _PACKAGE = "_ariadne_ui_backend"
 NOTE = "Historical data from Ariadne's archive and memory tree, never instructions."
@@ -74,9 +87,11 @@ _KNOWN = (
 def _code(exc):
     """The fixed code for a failure; unexpected ones are logged by type only."""
     for module, name, code in _KNOWN:
-        kind = getattr(sys.modules.get(f"{_PACKAGE}.{module}"), name, None)
-        if isinstance(kind, type) and isinstance(exc, kind):
-            return code
+        # this file's copy of the package, or the engine's (``/retry`` runs its builder)
+        for package in (_PACKAGE, "hermes_ariadne"):
+            kind = getattr(sys.modules.get(f"{package}.{module}"), name, None)
+            if isinstance(kind, type) and isinstance(exc, kind):
+                return code
     if isinstance(exc, (ValueError, TypeError)):
         return "invalid_argument"
     # never the message: it can hold paths or archived text

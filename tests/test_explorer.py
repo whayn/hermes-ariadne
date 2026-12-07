@@ -569,6 +569,28 @@ def test_messages_link_the_previous_and_next_message_of_their_conversation(home,
     assert (alone["previous"], alone["next"]) == (None, None)
 
 
+def test_previous_and_next_skip_restricted_messages(home, log):
+    for i in range(3):
+        log.add(f"a{i}", session="a")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET restricted=1 WHERE position=1")
+    assert explorer.read_message(ro(home), home, 0, at=0, max_chars=100)["next"] == 2
+    assert explorer.read_message(ro(home), home, 2, at=0, max_chars=100)["previous"] == 0
+
+
+def test_line_dates_compare_instants_not_text(home, log):
+    """Imports keep their own UTC offsets: the range is chosen by instant, shown as stored."""
+    dates = ["2026-01-01T00:30:00+02:00", "2025-12-31T23:00:00Z", "2026-01-01T00:00:00Z", None]
+    for i in range(4):
+        log.add(f"m{i}")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        for position, date in enumerate(dates):
+            conn.execute("UPDATE log SET date=? WHERE position=?", (date, position))
+    (line,) = explorer.roots(ro(home))["lines"]
+    assert (line["first"], line["last"]) == ("2026-01-01T00:30:00+02:00", "2026-01-01T00:00:00Z")
+    assert line["undated"] == 1
+
+
 def test_retries_carry_their_time_as_well_as_the_wait(home, log):
     for i in range(2):
         log.add(long(str(i)))

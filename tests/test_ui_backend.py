@@ -149,7 +149,7 @@ def test_refused_and_older_stores_answer_without_paths(client, home):
 
 def test_an_unexpected_failure_is_a_fixed_code(client, home, monkeypatch, caplog):
     Log(home).add("hello")
-    explorer = sys.modules["_ariadne_ui_backend.explorer"]
+    explorer = sys.modules["hermes_dashboard_plugin_ariadne"]._module("explorer")
 
     def boom(store, **kwargs):
         raise RuntimeError(f"{home} {SENTINEL}")
@@ -176,6 +176,22 @@ def test_a_failure_before_the_read_is_a_fixed_code_too(client, home, monkeypatch
     assert post(client, "/retry") == {"ok": False, "error": "unavailable"}
 
 
+def test_archived_text_with_a_lone_surrogate_is_read_exactly(client, home):
+    """The archive keeps lone surrogates exactly; the answer escapes them as JSON does."""
+    Log(home).add("half \ud83d of an emoji")
+    response = client.get("/api/plugins/ariadne/message", params={"id": 0})
+    assert response.status_code == 200
+    assert json.loads(response.text)["content"] == "half \ud83d of an emoji"
+    # a live title with one is stored as its exact bytes (SQLite cannot bind it as text)
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE sessions SET title=?", ("t\udc80".encode("utf-8", "surrogatepass"),))
+    message = client.get("/api/plugins/ariadne/message", params={"id": 0})
+    found = client.get("/api/plugins/ariadne/search", params={"q": "half"})
+    assert (message.status_code, found.status_code) == (200, 200)
+    assert json.loads(message.text)["title"] == "t\udc80"
+    assert json.loads(found.text)["results"][0]["title"] == "t\udc80"
+
+
 def post(client, path):
     response = client.post("/api/plugins/ariadne" + path)
     assert response.status_code == 200
@@ -197,6 +213,25 @@ def test_retry_without_a_builder_here_answers_not_running_and_writes_nothing(cli
     before = sorted((p, p.stat().st_mtime_ns) for p in (home / "ariadne").iterdir())
     assert post(client, "/retry") == {"ok": False, "error": "not_running"}
     assert sorted((p, p.stat().st_mtime_ns) for p in (home / "ariadne").iterdir()) == before
+
+
+def test_a_storage_refusal_from_the_running_builder_is_named(client, home, monkeypatch):
+    """The engine's builder raises its own package's StorageRefused, not the backend copy's."""
+    from hermes_ariadne import tree_engine
+    from hermes_ariadne.private_paths import StorageRefused
+    from hermes_ariadne.tree_builder import TreeSettings
+
+    failed_job(home)
+    entry = tree_engine._shared(home, None, TreeSettings(), False)
+    try:
+
+        def refuse():
+            raise StorageRefused(f"{home} {SENTINEL}")
+
+        monkeypatch.setattr(entry.builder, "retry", refuse)
+        assert post(client, "/retry") == {"ok": False, "error": "storage_refused"}
+    finally:
+        tree_engine._reset_registry()
 
 
 def test_retry_asks_the_running_builder_to_retry_now(client, home):
