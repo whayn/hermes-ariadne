@@ -425,19 +425,19 @@ test('a lane with nothing archived says so instead of showing empty bars', () =>
 
 // -- tests: tree rows --------------------------------------------------------
 
-test('tree rows lead with a date range, a count, the conversations and a source pill; ids are small and copyable', () => {
+test('tree rows lead with a source pill, a date range, a count and the conversations; ids are small and copyable', () => {
   reset()
   const markup = page()
   const rows = rowsOf(markup)
   // overlapping ranges are told apart by how many conversations and which ones (names cut at a word)
   const train = 'Sourdough starter that…, A week of train travel… +14'
-  assert.ok(rows[0].startsWith(`${range('2025-01-10T10:00:00Z', '2025-08-21T10:01:00Z')} · 128 messages · 16 conversations · ${train}`), rows[0])
-  assert.ok(rows[1].startsWith(`${range('2025-09-10T10:00:00Z', '2025-12-21T10:01:00Z')} · 64 messages · 8 conversations · Learning chess openings…, Planning a small… +6`), rows[1])
-  assert.match(rows[0], /\|Imported\|/)
+  assert.ok(rows[0].startsWith(`Imported|${range('2025-01-10T10:00:00Z', '2025-08-21T10:01:00Z')} · 128 messages · 16 conversations · ${train}`), rows[0])
+  assert.ok(rows[1].startsWith(`Imported|${range('2025-09-10T10:00:00Z', '2025-12-21T10:01:00Z')} · 64 messages · 8 conversations · Learning chess openings…, Planning a small… +6`), rows[1])
+  assert.match(rows[0], /^Imported\|/)
   // an untitled conversation counts but is not named
-  assert.ok(rows[3].startsWith(`${range('2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')} · 4 messages · 1 conversation|Live|`), rows[3])
+  assert.ok(rows[3].startsWith(`Live|${range('2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')} · 4 messages · 1 conversation|`), rows[3])
   // a finished row has no `built` badge; the id is plain grey text until the row is hot
-  assert.ok(rows[3].endsWith('|Live|Discussed Undated note 0; decisions and follow-ups noted.') && !/built/i.test(rows[3]))
+  assert.ok(rows[3].endsWith('|Discussed Undated note 0; decisions and follow-ups noted.') && !/built/i.test(rows[3]))
   assert.ok(readable(markup).includes(`${GAP}0+128${GAP}`))
   assert.doesNotMatch(readable(markup), /not summarized yet|no text yet|Summary pending ·/)
 })
@@ -445,9 +445,9 @@ test('tree rows lead with a date range, a count, the conversations and a source 
 test('a mixed line gets the Mixed pill, live-only and imported-only lines get theirs', () => {
   reset('done')
   const rows = rowsOf(page())
-  assert.match(rows[0], /\|Imported\|Summary 281/) // 0+128: all 128 imported
-  assert.match(rows[2], /\|Mixed\|Summary 370/) // 192+16: 2 of 16 imported
-  assert.match(rows[3], /\|Live\|Discussed/) // 208+4: none
+  assert.match(rows[0], /^Imported\|.*\|Summary 281/) // 0+128: all 128 imported
+  assert.match(rows[2], /^Mixed\|.*\|Summary 370/) // 192+16: 2 of 16 imported
+  assert.match(rows[3], /^Live\|.*\|Discussed/) // 208+4: none
   const line = (id, n) => state.fixtures.roots.lines.find(l => l.id === id && l.n === n)
   assert.deepEqual([line(0, 128).imported, line(192, 16).imported, line(208, 4).imported], [128, 2, 0])
 })
@@ -456,19 +456,19 @@ test('undated messages are named with their source: all undated, and mixed with 
   reset()
   const rows = rowsOf(page())
   // 192+16 is a real line: 2 of its 16 messages come undated from notes-export.json
-  assert.ok(rows[2].startsWith(`${range('2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')} · 16 messages · 2 undated · notes-export.json · 5 conversations · Note 0, Note 1 +3`), rows[2])
-  assert.match(rows[2], /\|Mixed\|/)
+  assert.ok(rows[2].startsWith(`Mixed|${range('2026-01-02T03:04:05Z', '2026-01-02T03:04:05Z')} · 16 messages · 2 undated · notes-export.json · 5 conversations · Note 0, Note 1 +3`), rows[2])
+  assert.match(rows[2], /^Mixed\|/)
   // constructed: a line whose messages are all undated, from two sources, one untitled conversation
   state.fixtures.roots.lines.push({
     id: 216, n: 2, text: null, state: 'waiting', first: null, last: null, imported: 2, undated: 2, conversations: 2, titles: ['Note 2'],
     sources: ['{"file":"notes-export.json"}', 'plain text, not json']
   })
   const all = rowsOf(page()).at(-1)
-  assert.ok(all.startsWith('Undated · notes-export.json, plain text, not json · 2 messages · 2 conversations · Note 2 +1'), all)
-  assert.match(all, /\|Imported\|/)
+  assert.ok(all.startsWith('Imported|Undated · notes-export.json, plain text, not json · 2 messages · 2 conversations · Note 2 +1'), all)
+  assert.match(all, /^Imported\|/)
   // no source known: still says Undated, never an invented name
   state.fixtures.roots.lines.at(-1).sources = []
-  assert.ok(rowsOf(page()).at(-1).startsWith('Undated · 2 messages · 2 conversations'))
+  assert.ok(rowsOf(page()).at(-1).startsWith('Imported|Undated · 2 messages · 2 conversations'))
 })
 
 test('a kept-verbatim leaf shows its role and text, never the raw tag and date prefix', () => {
@@ -488,7 +488,7 @@ test('pending rows keep one pill and show the start of their first message inste
   const markup = page()
   const rows = rowsOf(markup)
   // n > 1: the group's own summary is pending; the pill says so, the line quotes the first message
-  assert.match(rows[0], /\|Imported\|Group summary pending\|/)
+  assert.match(rows[0], /^Imported\|.*\|Group summary pending\|/)
   assert.ok(rows[0].includes('|User|“(old export 0) question 0 about sourdough starter that will not rise. <b>not html</b> Some longer context sentence. Some longer context sentence. Some longer co…”'), rows[0])
   assert.ok(rows[2].includes('|User|“Undated note 0: shopping list and a reminder to call the plumber.”'), 'a short preview has no ellipsis')
   assert.equal((markup.match(/Group summary pending/g) || []).length, 3)
@@ -1143,6 +1143,18 @@ test('Retry now stops watching after two minutes and reports what the status say
   }
   assert.match(view.container.textContent, /Retried 3 — 3 still failing/)
   assert.ok(buttonWith(view.container, 'Retry now'))
+  await view.unmount()
+})
+
+test('a group quotes its first message once: children starting with the same message do not repeat it', { skip: skipDom }, async () => {
+  reset()
+  const view = await mount(route().render())
+  await click(items(view.container)[0]) // opens 0+128; 0+64 starts with the same message, 64+64 does not
+  const [parent, same, other] = items(view.container).map(r => r.textContent)
+  const quote = '(old export 0) question 0 about sourdough'
+  assert.ok(parent.includes(quote))
+  assert.ok(!same.includes(quote) && same.endsWith('Expand to browse'), same)
+  assert.ok(other.includes('(old export 8) question 0 about a SQL query'), other)
   await view.unmount()
 })
 

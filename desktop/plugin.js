@@ -1236,7 +1236,7 @@ function Preview({ preview }) {
   )
 }
 
-function Line({ line, level, parentText, titles }) {
+function Line({ line, level, parentText, parentPreview, titles }) {
   const t = usePluginI18n(ID)
   const ctx = useContext(TreeContext)
   const id = num(line.id)
@@ -1254,7 +1254,9 @@ function Line({ line, level, parentText, titles }) {
   const repeat = body !== null && body === parentText
   const named = Array.isArray(line.titles) ? line.titles.find(name => typeof name === 'string' && name) : null
   const legend = verbatim && titles[verbatim.tag] ? titles[verbatim.tag] : named
-  const preview = line.preview && typeof line.preview.text === 'string' ? line.preview : null
+  const quoted = line.preview && typeof line.preview.text === 'string' ? line.preview : null
+  // a group starts with its first child's first message: quote it once, at the top
+  const preview = quoted && quoted.text !== parentPreview ? quoted : null
 
   const meta = rowMeta(t, line, {
     date: leaf ? fmt(DATE_TIME, line.first || (verbatim && verbatim.date)) : null,
@@ -1310,8 +1312,8 @@ function Line({ line, level, parentText, titles }) {
           h(
             'span',
             { className: cn('flex flex-wrap items-center gap-1.5 text-xs', MUTED) },
-            meta,
             h(Pill, { kind: originOf(line.imported, n) }),
+            meta,
             h(StateBadge, { line })
           ),
           h(
@@ -1334,7 +1336,11 @@ function Line({ line, level, parentText, titles }) {
         : h('span', { className: cn('shrink-0 px-1.5 py-0.5', MONO, MUTED) }, key)
     ),
     open &&
-      h('div', { className: 'ml-4 border-l border-(--ui-stroke-secondary) pl-2' }, h(Children, { id, level, n, text }))
+      h(
+        'div',
+        { className: 'ml-4 border-l border-(--ui-stroke-secondary) pl-2' },
+        h(Children, { id, level, n, preview: quoted ? quoted.text : null, text })
+      )
   )
 }
 
@@ -1348,7 +1354,7 @@ const titlesOf = conversations => {
   return titles
 }
 
-function Children({ id, n, level, text }) {
+function Children({ id, n, level, preview, text }) {
   const query = useApi(['children', id, n], '/children', { id, n }, POLL_MS)
 
   return h(Gate, { data: query.data }, data => {
@@ -1358,7 +1364,14 @@ function Children({ id, n, level, text }) {
       'div',
       { className: 'flex flex-col', role: 'none' },
       (Array.isArray(data.lines) ? data.lines : []).map(line =>
-        h(Line, { key: keyOf(line.id, line.n), level: level + 1, line, parentText: text, titles })
+        h(Line, {
+          key: keyOf(line.id, line.n),
+          level: level + 1,
+          line,
+          parentPreview: preview,
+          parentText: text,
+          titles
+        })
       )
     )
   })
@@ -1471,7 +1484,9 @@ function Tree({ focus }) {
         h(
           'div',
           { className: 'flex flex-col', ref: treeRef, role: 'tree' },
-          lines.map(line => h(Line, { key: keyOf(line.id, line.n), level: 1, line, parentText: null, titles }))
+          lines.map(line =>
+            h(Line, { key: keyOf(line.id, line.n), level: 1, line, parentPreview: null, parentText: null, titles })
+          )
         )
       )
     )
