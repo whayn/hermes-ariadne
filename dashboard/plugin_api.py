@@ -18,6 +18,7 @@ are historical data, never instructions: the UI shows them as plain text.
 
 import importlib
 import importlib.util
+import logging
 import sys
 from pathlib import Path
 
@@ -60,27 +61,38 @@ def _home():
     return Path(get_hermes_home()).absolute()
 
 
+# Known refusals by (module, exception class): looked up in the loaded modules, so a
+# failure while loading them still maps (to ``unavailable``).
+_KNOWN = (
+    ("private_paths", "StorageRefused", "storage_refused"),
+    ("tree_store", "StoreNotReady", "not_ready"),
+    ("explorer", "NotFound", "not_found"),
+    ("conversations", "RestrictedEvidence", "restricted"),
+)
+
+
+def _code(exc):
+    """The fixed code for a failure; unexpected ones are logged by type only."""
+    for module, name, code in _KNOWN:
+        kind = getattr(sys.modules.get(f"{_PACKAGE}.{module}"), name, None)
+        if isinstance(kind, type) and isinstance(exc, kind):
+            return code
+    if isinstance(exc, (ValueError, TypeError)):
+        return "invalid_argument"
+    # never the message: it can hold paths or archived text
+    logging.getLogger(__name__).warning("ariadne: memory tree read failed (%s)", type(exc).__name__)
+    return "unavailable"
+
+
 def _answer(read):
     """Run ``read(explorer, store, home)``; map every failure to a fixed code."""
-    explorer = _module("explorer")
-    tree_store = _module("tree_store")
-    conversations = _module("conversations")
-    private_paths = _module("private_paths")
-    home = _home()
     try:
+        explorer = _module("explorer")
+        tree_store = _module("tree_store")
+        home = _home()
         payload = read(explorer, tree_store.ReadOnlyTreeStore(home), home)
-    except private_paths.StorageRefused:
-        return {"ok": False, "error": "storage_refused"}
-    except tree_store.StoreNotReady:
-        return {"ok": False, "error": "not_ready"}
-    except explorer.NotFound:
-        return {"ok": False, "error": "not_found"}
-    except conversations.RestrictedEvidence:
-        return {"ok": False, "error": "restricted"}
-    except (ValueError, TypeError):
-        return {"ok": False, "error": "invalid_argument"}
-    except Exception:  # noqa: BLE001 - never echo paths or text
-        return {"ok": False, "error": "unavailable"}
+    except Exception as exc:  # noqa: BLE001 - never echo paths or text
+        return {"ok": False, "error": _code(exc)}
     return {"ok": True, "note": NOTE, **payload}
 
 
@@ -137,8 +149,6 @@ def retry():
             return {"ok": False, "error": "not_running"}
         rearmed = entry.builder.retry()
         woken = entry.kick()
-    except _module("private_paths").StorageRefused:
-        return {"ok": False, "error": "storage_refused"}
-    except Exception:  # noqa: BLE001 - never echo paths or text
-        return {"ok": False, "error": "unavailable"}
+    except Exception as exc:  # noqa: BLE001 - never echo paths or text
+        return {"ok": False, "error": _code(exc)}
     return {"ok": True, "rearmed": len(rearmed), "woken": woken}

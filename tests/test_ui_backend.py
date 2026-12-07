@@ -147,7 +147,7 @@ def test_refused_and_older_stores_answer_without_paths(client, home):
         assert get(client, path) == {"ok": False, "error": "storage_refused"}
 
 
-def test_an_unexpected_failure_is_a_fixed_code(client, home, monkeypatch):
+def test_an_unexpected_failure_is_a_fixed_code(client, home, monkeypatch, caplog):
     Log(home).add("hello")
     explorer = sys.modules["_ariadne_ui_backend.explorer"]
 
@@ -155,8 +155,25 @@ def test_an_unexpected_failure_is_a_fixed_code(client, home, monkeypatch):
         raise RuntimeError(f"{home} {SENTINEL}")
 
     monkeypatch.setattr(explorer, "status", boom)
-    answer = get(client, "/status")
+    with caplog.at_level("WARNING"):
+        answer = get(client, "/status")
     assert answer == {"ok": False, "error": "unavailable"}
+    # logged for the operator by type only: never the path or archive text
+    assert "RuntimeError" in caplog.text
+    assert SENTINEL not in caplog.text and str(home) not in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/status", "/roots", "/message", "/search"])
+def test_a_failure_before_the_read_is_a_fixed_code_too(client, home, monkeypatch, path):
+    """Resolving the profile home runs before the read: it is mapped all the same."""
+
+    def no_home():
+        raise RuntimeError(f"{home} {SENTINEL}")
+
+    monkeypatch.setattr("hermes_constants.get_hermes_home", no_home)
+    response = client.get("/api/plugins/ariadne" + path, params={"id": 0, "q": "x"})
+    assert (response.status_code, response.json()) == (200, {"ok": False, "error": "unavailable"})
+    assert post(client, "/retry") == {"ok": False, "error": "unavailable"}
 
 
 def post(client, path):

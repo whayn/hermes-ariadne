@@ -341,8 +341,10 @@ on where the app runs:
 
 Everything the UI shows from the archive (summaries, messages, titles, import
 sources) is displayed as plain text, never as markdown or HTML. Restricted
-messages are not shown. The UI polls status every 10 seconds (5 while summaries
-are being built) and loads lines only when you open them.
+messages are not shown. The UI polls status every 10 seconds (5 while a summary
+call is in flight, not while summaries only wait for a retry) and loads lines
+only when you open them. A read that fails unexpectedly answers `unavailable`
+and is logged by exception type only.
 
 ## How it plugs into Hermes
 

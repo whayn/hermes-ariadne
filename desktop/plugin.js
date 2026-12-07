@@ -381,7 +381,7 @@ const HTTP_MEANING = {
 
 let restRef = null
 let ctxRef = null
-let importDone = null // previous poll: all imported messages had their line?
+let importSeen = null // previous poll: { done, messages } of the import lane
 let focusSeq = 0
 
 // Created in this order (the render harness finds them by it).
@@ -440,13 +440,15 @@ function observeImport(status) {
     return
   }
 
-  const done = num(lane.messages) > 0 && num(lane.messages_built) >= num(lane.messages)
-  const was = importDone
+  const messages = num(lane.messages)
+  const done = messages > 0 && num(lane.messages_built) >= messages
+  const was = importSeen
 
-  importDone = done
+  importSeen = { done, messages }
 
-  // First poll after a (re)load only sets the baseline.
-  if (was === false && done && ctxRef) {
+  // First poll after a (re)load only sets the baseline. An import can also start and
+  // finish between two polls: more imported messages, all summarized again.
+  if (was && done && (!was.done || messages > was.messages) && ctxRef) {
     const t = ctxRef.i18n.t
     const message = t('importDone', lane.messages)
 
@@ -470,8 +472,9 @@ async function fetchStatus() {
   return answer
 }
 
-const busy = status =>
-  Boolean(status && status.ok && lanesOf(status).some(l => num(l.asking) > 0 || num(l.waiting) > 0))
+// Poll faster only while a summary call is in flight: summaries merely waiting (for a
+// retry backoff, or for a builder that is not running here) change nothing sooner.
+const busy = status => Boolean(status && status.ok && lanesOf(status).some(l => num(l.asking) > 0))
 
 const useStatus = () =>
   useQuery({

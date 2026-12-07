@@ -369,6 +369,10 @@ test('every query polls no faster than every 5 s and the status poll speeds up o
   assert.equal(status.refetchInterval(idle), 10000)
   assert.equal(status.refetchInterval(working), 5000)
   assert.equal(status.refetchInterval({ state: { data: { ok: false, error: 'unreachable' } } }), 10000)
+  // summaries only waiting (for a retry backoff, or for a builder not running here): no call
+  // is in flight, so nothing changes faster than the normal poll shows
+  const backoff = { state: { data: { ok: true, lanes: { import: { asking: 0, waiting: 370, retrying: 3 } } } } }
+  assert.equal(status.refetchInterval(backoff), 10000)
   for (const q of state.queries) {
     const every = typeof q.refetchInterval === 'function' ? q.refetchInterval(idle) : q.refetchInterval
     assert.ok(every === false || every >= 5000, JSON.stringify(q.queryKey))
@@ -873,6 +877,23 @@ test('toasts "Import summarized" once, with a View action, and not on the first 
   assert.equal(state.notified.length, 0)
   await next()
   assert.equal(state.notified.length, 1)
+})
+
+test('an import that starts and finishes between two polls is still announced', async () => {
+  // the previous import was done; a small new one is done again by the next poll
+  const queue = [importStatus(6, 6), importStatus(9, 9), importStatus(9, 9)]
+  const run = await boot(async () => queue.shift())
+  reset()
+  chipHtml()
+  const poll = state.queries.find(q => q.queryKey[1] === 'status').queryFn
+  await poll()
+  assert.equal(state.notified.length, 0, 'baseline')
+  await poll()
+  assert.equal(state.notified.length, 1)
+  assert.equal(state.notified[0][1].message, 'Import summarized: 9 messages ready')
+  assert.equal(run.os.length, 1)
+  await poll()
+  assert.equal(state.notified.length, 1, 'once')
 })
 
 test('no toast while the user is on the page', async () => {
