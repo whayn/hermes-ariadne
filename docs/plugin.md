@@ -4,12 +4,14 @@ What the plugin does for you is summarized in the [README](../README.md). This
 guide is the reference: how the view and tools work, what summaries cost,
 settings, install details, storage and the real-model test results.
 
-One Hermes plugin, `ariadne`, that you select in **both** settings slots:
+One Hermes plugin, `ariadne-memory` (formerly `ariadne`, see
+[Upgrading from the `ariadne` plugin name](#upgrading-from-the-ariadne-plugin-name)),
+that you select in **both** settings slots:
 
 | Slot | Setting | What it does now |
 |---|---|---|
-| Memory provider | `memory.provider: ariadne` | Profile notes (`ariadne_notes`), one-way mirror of built-in memory writes, recall of relevant notes each turn, `ariadne_import_file` and `ariadne_import` for archiving conversations |
-| Context engine | `context.engine: ariadne` | One summary tree per profile over all primary conversations; each request carries the tree view plus this chat's recent messages; tools `ariadne_zoom`, `ariadne_search`, `ariadne_memory_status` |
+| Memory provider | `memory.provider: ariadne-memory` | Profile notes (`ariadne_notes`), one-way mirror of built-in memory writes, recall of relevant notes each turn, `ariadne_import_file` and `ariadne_import` for archiving conversations |
+| Context engine | `context.engine: ariadne` (the engine's own name) | One summary tree per profile over all primary conversations; each request carries the tree view plus this chat's recent messages; tools `ariadne_zoom`, `ariadne_search`, `ariadne_memory_status` |
 
 Status: **experimental prerelease; use a dedicated development profile**. The
 tree replaces the v0.2 rolling summary and past-conversation index. The
@@ -102,9 +104,9 @@ Tools:
 
 The same progress is available without asking the model:
 
-- `/ariadne` (or `/ariadne status`) in any chat surface: CLI, TUI, desktop,
-  messaging;
-- `hermes ariadne status` in a terminal (`--json` for the counts), with
+- `/ariadne-memory` (or `/ariadne-memory status`), or the shorter `/tree`, in
+  any chat surface: CLI, TUI, desktop, messaging;
+- `hermes ariadne-memory status` in a terminal (`--json` for the counts), with
   `-p <profile>` for a named profile.
 
 Both read the profile's tree from disk without changing it: no lock file, no store
@@ -213,25 +215,25 @@ written by this version cannot be opened by v0.3.0 (no downgrade).
 ### Settings
 
 Each limit is its own plugin setting, with a label and description, in the
-Hermes settings screen (desktop Plugins, or `hermes plugins config ariadne`), or
+Hermes settings screen (desktop Plugins, or `hermes plugins config ariadne-memory`), or
 from the command line:
 
 ```bash
-hermes config set plugins.entries.ariadne.settings.jobs 16
+hermes config set plugins.entries.ariadne-memory.settings.jobs 16
 ```
 
 Out-of-range values refuse registration, naming the setting. An empty (null)
 setting uses its default. A misspelled flat key is not seen (Hermes hands the
 plugin only the keys it asks for), so it is ignored; unknown keys inside a v0.3
 `tree:` block still refuse registration.
-A v0.3 `tree:` block (`plugins.entries.ariadne.settings.tree.<key>`) still
+A v0.3 `tree:` block (`plugins.entries.ariadne-memory.settings.tree.<key>`) still
 works, and a flat setting wins over the same key in it. The settings screen
 shows only the flat settings, so a value set in the old block appears there as
 its default. To move, set each key flat and delete the block:
 
 ```bash
-hermes config set plugins.entries.ariadne.settings.tail_bytes 2048
-hermes config unset plugins.entries.ariadne.settings.tree
+hermes config set plugins.entries.ariadne-memory.settings.tail_bytes 2048
+hermes config unset plugins.entries.ariadne-memory.settings.tree
 ```
 
 | Key | Default | Meaning |
@@ -256,6 +258,69 @@ retry like any other failure.
 
 Job and byte caps count logical reservations, not HTTP requests or billing.
 
+### Upgrading from the `ariadne` plugin name
+
+Up to v0.3 the plugin was named `ariadne`, which is also the name of an unrelated
+community plugin (session record and replay) with its own `/ariadne` command and
+`hermes ariadne` CLI. It is now `ariadne-memory`: installed in
+`$HERMES_HOME/plugins/ariadne-memory/`, enabled as `ariadne-memory`, selected with
+`memory.provider: ariadne-memory`, its settings under
+`plugins.entries.ariadne-memory.settings`, its commands `/ariadne-memory` (alias
+`/tree`) and `hermes ariadne-memory status`, its backend at
+`/api/plugins/ariadne-memory/` and its import skill `ariadne-memory:import`.
+
+Unchanged: the archive, tree and notes in `$HERMES_HOME/ariadne/`, the tool names
+(`ariadne_zoom`, `ariadne_search`, ...), the summary task
+`auxiliary.ariadne_summary`, and the engine name, so `context.engine: ariadne`
+stays as it is.
+
+Hermes finds a memory provider by its plugin folder and enables a plugin by its
+name, so an existing profile needs these steps (Hermes refuses
+`hermes plugins update ariadne` with "The updated plugin changed its installed
+name; reinstall it explicitly"):
+
+```bash
+export HERMES_HOME=/path/to/dev-profile
+hermes config get plugins.entries.ariadne       # note any settings you changed
+hermes plugins remove ariadne                   # removes the code and its config entries
+hermes plugins install whayn/hermes-ariadne
+hermes plugins enable ariadne-memory
+hermes config set memory.provider ariadne-memory
+hermes config set plugins.entries.ariadne-memory.settings.<key> <value>   # each noted setting
+```
+
+`hermes plugins remove ariadne` deletes the plugin folder, removes `ariadne` from
+`plugins.enabled`, deletes `plugins.entries.ariadne` (the settings) and clears
+`memory.provider`; it does not touch `$HERMES_HOME/ariadne/`, `context.engine` or
+`auxiliary.ariadne_summary`. The resulting config:
+
+```yaml
+memory:
+  provider: ariadne-memory
+context:
+  engine: ariadne          # unchanged
+plugins:
+  enabled:
+  - ariadne-memory
+  entries:
+    ariadne-memory:
+      settings: {}         # your settings, if any
+```
+
+If `memory.provider` still says `ariadne` (for example after deleting the
+folder by hand), Hermes reports memory provider `ariadne` as not installed and
+may suggest `hermes plugins install ariadne`. Do not run that: it installs the
+unrelated plugin. In the desktop app, turn the
+UI on again in Capabilities → Plugins (it is now the `ariadne-memory` card). If
+the desktop app connects to a remote Hermes and you copied the UI by hand (see
+[Install](#install-development-profile)), copy the new `desktop/plugin.js` to
+`<local hermes home>/desktop-plugins/ariadne-memory/plugin.js` on that computer
+and delete the old `desktop-plugins/ariadne/` folder: the old copy still calls
+`/api/plugins/ariadne`, which no longer answers.
+`tests/test_mvp_native.py` runs these steps with Hermes's own commands on a
+scratch profile: this revision installed under the old name, a note written,
+then the upgrade, after which the note is recalled and the engine still selected.
+
 ### Upgrading from v0.2.x
 
 On first start the engine backfills the existing archive into the tree in the
@@ -272,10 +337,15 @@ tree-store schemas migrate in place; an older revision refuses a newer store.
 ```bash
 export HERMES_HOME=/path/to/dev-profile          # never your live/default home
 hermes plugins install whayn/hermes-ariadne
-hermes plugins enable ariadne                    # required, see below
-hermes config set memory.provider ariadne
+hermes plugins enable ariadne-memory             # required, see below
+hermes config set memory.provider ariadne-memory
 hermes config set context.engine ariadne
 ```
+
+The memory provider is selected by the plugin's folder (`ariadne-memory`) and
+the context engine by the engine's own name (`ariadne`), which is why the two
+values differ. `hermes plugins` lists the engine as `ariadne`; there is no
+`ariadne-memory` engine.
 
 The plugin has no Python dependencies and declares none, so Hermes asks no
 dependency question and installs nothing into its own environment; several
@@ -326,19 +396,19 @@ engine is Ariadne starts its builder on its own. Otherwise it says so and change
 nothing, and the automatic retry still happens.
 
 It has two halves. `dashboard/plugin_api.py` is the read-only backend, served by
-Hermes's web server at `/api/plugins/ariadne/` behind Hermes's own sign-in, for
+Hermes's web server at `/api/plugins/ariadne-memory/` behind Hermes's own sign-in, for
 the profile the app is connected to. It needs the plugin in `plugins.enabled`
-(the `enable` step above) and reads the tree like `hermes ariadne status`; **Retry now** is its only action. It
+(the `enable` step above) and reads the tree like `hermes ariadne-memory status`; **Retry now** is its only action. It
 adds no tab to the web admin dashboard. `desktop/plugin.js` is the UI. Hermes
 copies it into the app's plugin folder, where it is **off until you turn it on**
-in Capabilities → Plugins (search `ariadne`; the card by Git is this plugin). Where it comes from depends
+in Capabilities → Plugins (search `ariadne-memory`). Where it comes from depends
 on where the app runs:
 
 | App | How the UI arrives |
 |---|---|
 | Desktop app on the machine that runs Hermes | Copied from the installed plugin automatically |
 | Webapp (`hermes webapp`) | Served from the Hermes machine automatically |
-| Desktop app connected to a remote Hermes | Not copied: the app loads plugins from its own disk. Copy `desktop/plugin.js` to `<local hermes home>/desktop-plugins/ariadne/plugin.js` on that computer, or use the webapp |
+| Desktop app connected to a remote Hermes | Not copied: the app loads plugins from its own disk. Copy `desktop/plugin.js` to `<local hermes home>/desktop-plugins/ariadne-memory/plugin.js` on that computer, or use the webapp |
 
 Everything the UI shows from the archive (summaries, messages, titles, import
 sources) is displayed as plain text, never as markdown or HTML. Restricted
@@ -355,9 +425,12 @@ installed host source and exercised by `tests/test_mvp_native.py`):
 1. **General plugin manager** (`PluginContext`, has `ctx.llm`): registers the
    context engine. Its memory registration is recorded but inert.
 2. **Memory-provider loader** (no `ctx.llm`): registers the memory provider.
-3. **Context-engine directory loader** (no `ctx.llm`): registers nothing. Hermes
-   logs `Context engine 'ariadne' loaded but no engine instance found` and then
-   uses the general manager's engine. This message is expected.
+3. **Context-engine directory loader**: does not load this plugin. Hermes selects
+   a plugin engine by the name it registers (`ariadne`), and the plugin root is
+   not marked as an engine directory, so Hermes does not also list its folder
+   (`ariadne-memory`) as an engine that would never be selected. Should that
+   loader run it anyway, it registers nothing and Hermes uses the general
+   manager's engine.
 
 The engine then uses only Hermes's plugin hooks, mainly: `clone_for_agent` (one engine
 per agent), `bind_session_state` and `on_session_start` (the attached session's
@@ -389,7 +462,7 @@ by its text.
 ## Importing data
 
 Ask the agent to import files (for example a ChatGPT export). The bundled skill
-`ariadne:import` tells it how. Ariadne has no parser for any export format: the
+`ariadne-memory:import` tells it how. Ariadne has no parser for any export format: the
 agent inspects the export and writes a small converter script that emits
 Ariadne's canonical JSONL file, then
 
@@ -590,12 +663,14 @@ Ariadne:
 ```bash
 hermes config set context.engine compressor
 hermes memory off                           # built-in memory only
-hermes plugins disable ariadne
-hermes plugins remove ariadne               # optional
+hermes plugins disable ariadne-memory
+hermes plugins remove ariadne-memory        # optional
 ```
 
 Ariadne's data stays in `$HERMES_HOME/ariadne/` (archive, tree, notes)
 until you delete that directory. To go back to an earlier plugin revision, run
 `hermes plugins install whayn/hermes-ariadne --ref <full commit SHA> --force`.
+A revision from before the rename installs as `ariadne`: remove
+`ariadne-memory` first and use the `ariadne` names of that revision's guide.
 Note and tree stores are migrated forward in place; an older revision
 refuses a newer store rather than misreading it.

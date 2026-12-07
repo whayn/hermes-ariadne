@@ -196,7 +196,7 @@ async function boot(restImpl = async () => ({ ok: false, error: 'unavailable' })
   const localeListeners = []
   const disposers = []
   const ctx = {
-    source: 'plugin:ariadne',
+    source: 'plugin:ariadne-memory',
     register: c => (regs.push(c), () => {}),
     registerMany: cs => {
       cs.forEach(c => regs.push(c))
@@ -283,14 +283,16 @@ const seen = () => readable(page())
 // -- tests: registrations and the status chip --------------------------------
 
 test('registers the chip, page, nav row, palette command and directive', () => {
-  assert.equal(route().data.path, '/ariadne')
+  assert.equal(route().data.path, '/ariadne-memory')
   assert.equal(chip().area, 'statusBar.right')
   const nav = cur.find('sidebar.nav')
-  assert.deepEqual([nav.data.path, nav.data.label], ['/ariadne', 'Memory tree'])
+  assert.deepEqual([nav.data.path, nav.data.label], ['/ariadne-memory', 'Memory tree'])
+  assert.equal(cur.plugin.id, 'ariadne-memory') // ctx.rest calls /api/plugins/<id>/
   const palette = cur.find('palette')
+  assert.equal(palette.data.id, 'ariadne-memory.open')
   assert.equal(palette.data.label, 'Ariadne: open memory tree')
   palette.data.run()
-  assert.deepEqual(state.navigated.at(-1), '/ariadne')
+  assert.deepEqual(state.navigated.at(-1), '/ariadne-memory')
   assert.equal(directive().data.name, 'ariadne-node')
   // a locale switch re-registers the translated labels instead of keeping stale ones
   const before = cur.regs.length
@@ -331,7 +333,7 @@ test('chip says Memory with a good dot when idle and up to date, and a click ope
   assert.doesNotMatch(readable(out), /%|⚠|✓|retrying/)
   assert.doesNotMatch(readable(tipText(out)), /delayed/)
   findClick(chip().render())()
-  assert.equal(state.navigated.at(-1), '/ariadne')
+  assert.equal(state.navigated.at(-1), '/ariadne-memory')
 })
 
 test('chip is greyed with a reason when the backend answers an error or is missing', () => {
@@ -700,7 +702,7 @@ test('loading, empty and error states each say what is going on', () => {
     restricted: /This message is restricted and is not shown\./,
     invalid_argument: /request was not valid/,
     unavailable: /could not read its memory tree/,
-    unreachable: /Enable the ariadne plugin/,
+    unreachable: /Enable the ariadne-memory plugin/,
     made_up_code: /answered something unexpected/
   }
   for (const [code, pattern] of Object.entries(messages)) {
@@ -759,7 +761,7 @@ test('the directive renders a memory chip for valid ids and navigates to the exp
   assert.match(out, /<button[^>]*>memory 12\+4<\/button>/)
   const click = findClick(directive().data.render({ attrs: { id: '12', n: '4' }, source: '' }))
   click()
-  assert.equal(state.navigated.at(-1), '/ariadne')
+  assert.equal(state.navigated.at(-1), '/ariadne-memory')
   assert.deepEqual({ id: FOCUS().get().id, n: FOCUS().get().n }, { id: 12, n: 4 })
   const nav = readable(page().match(/<nav[^>]*>.*?<\/nav>/s)[0])
   assert.ok(nav.includes('8+8') && nav.includes('12+4'))
@@ -851,7 +853,7 @@ test('toasts "Import summarized" once, with a View action, and not on the first 
   assert.equal(toast.message, 'Import summarized: 6 messages ready')
   assert.equal(toast.action.label, 'View')
   toast.action.onClick()
-  assert.equal(state.navigated.at(-1), '/ariadne')
+  assert.equal(state.navigated.at(-1), '/ariadne-memory')
   assert.equal(run.os.length, 1)
   assert.deepEqual([run.os[0].title, run.os[0].body], ['Ariadne: import finished', 'Import summarized: 6 messages ready'])
   await poll()
@@ -1289,7 +1291,7 @@ test('search: type, Enter, results open the original, clear and Escape reset, ol
   await click(hit)
   assert.equal(atomOf('reader').get(), 204)
   assert.equal(FOCUS().get().id, 204)
-  assert.equal(state.navigated.at(-1), '/ariadne')
+  assert.equal(state.navigated.at(-1), '/ariadne-memory')
   await click(buttonWith(view.container, 'Clear search'))
   assert.equal(atomOf('search').get(), '')
   assert.equal(input.value, '')

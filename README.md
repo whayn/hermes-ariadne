@@ -61,18 +61,25 @@ billed, and a summary that keeps failing is retried hourly. Lifetime caps
 ```bash
 export HERMES_HOME=/path/to/dev-profile          # never your live/default home
 hermes plugins install whayn/hermes-ariadne
-hermes plugins enable ariadne
-hermes config set memory.provider ariadne
+hermes plugins enable ariadne-memory
+hermes config set memory.provider ariadne-memory
 hermes config set context.engine ariadne
 ```
+
+The plugin is named `ariadne-memory` (the engine keeps the name `ariadne`). It
+used to be called `ariadne`: if `hermes plugins list` shows `ariadne`, follow the
+[upgrade steps](docs/plugin.md#upgrading-from-the-ariadne-plugin-name). An
+unrelated plugin named `ariadne` exists; do not install it by mistake.
+`/ariadne-memory` (or `/tree`) in a chat and `hermes ariadne-memory status` in a
+terminal show the tree's progress.
 
 To pin a release, add `--ref <full commit SHA>` from the
 [releases page](https://github.com/whayn/hermes-ariadne/releases). The
 [plugin guide](docs/plugin.md) covers settings, storage, importing, upgrading
-from v0.2.x, and the real-model test results.
+(from the `ariadne` name or from v0.2.x), and the real-model test results.
 
 Each setting (summary calls at once, history view size, and so on) has its own
-labelled field in Hermes's plugin settings, or in `hermes plugins config ariadne`.
+labelled field in Hermes's plugin settings, or in `hermes plugins config ariadne-memory`.
 
 ## Status
 

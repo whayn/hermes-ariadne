@@ -1,14 +1,14 @@
 """Ariadne ship gate (#41 phase 5, #54 tree). NOT part of the test suite.
 
 Drives real Hermes (``AIAgent``, ``SessionDB``, the profile's configured provider)
-in ONE explicitly chosen disposable profile where the ``ariadne`` plugin is already
+in ONE explicitly chosen disposable profile where the ``ariadne-memory`` plugin is already
 installed with ``hermes plugins install`` and selected as memory provider and
 context engine. Each phase is a separate process. The driver only observes engine
 and provider calls (timing, outcome, tool names); it never calls a hook itself.
 
 Phases, in order::
 
-    import   – ask the agent to import a synthetic export with the ariadne:import skill
+    import   – ask the agent to import a synthetic export with the ariadne-memory:import skill
     long     – an 8-turn conversation whose older turns the tree view should replace;
                last turn asks about the first turn
     restart  – a new process continues the long conversation for one turn
@@ -272,7 +272,7 @@ def main():
     cfg = load_config()
     model = cfg["model"]["default"]
     provider = cfg["model"]["provider"]
-    plugin = home / "plugins" / "ariadne"
+    plugin = home / "plugins" / "ariadne-memory"
     events = []
 
     engine_class = type(get_plugin_context_engine())
@@ -399,7 +399,7 @@ def main():
         export.write_text(json.dumps(EXPORT, indent=1))
         prompts = [
             f"Please import my chat export at {export} into Ariadne memory. Load the "
-            "ariadne:import skill first and follow it."
+            "ariadne-memory:import skill first and follow it."
         ]
     elif phase == "long":
         # Run-unique values, so an earlier run's archive cannot answer for this one.

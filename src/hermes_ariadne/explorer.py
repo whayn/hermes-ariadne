@@ -1,7 +1,7 @@
 """Reading the memory tree for people: status, browsing, exact messages and search.
 
 The engine's ``ariadne_zoom``/``ariadne_search`` tools and the user-facing surfaces
-(the ``/ariadne`` command, ``hermes ariadne``, the UI backend) share these readers, so
+(``/ariadne-memory`` or ``/tree``, ``hermes ariadne-memory``, the UI backend) share these readers, so
 restricted records and data-use refusals are handled in one place. Readers outside the
 engine use ``tree_store.ReadOnlyTreeStore`` and ``conversations.ArchiveReader``: they
 write nothing, take no lock the builder waits on beyond one short read snapshot, and
@@ -389,7 +389,7 @@ def children(store, position, n, *, now=None, home=None):
 
 
 def status_text(report):
-    """A few plain lines from ``status`` for ``/ariadne`` and ``hermes ariadne status``."""
+    """A few plain lines from ``status`` for ``/ariadne-memory`` and ``hermes ariadne-memory status``."""
     out = [
         f"Ariadne memory tree: {report['messages']} messages, "
         f"{report['built']} of {report['summaries']} lines built."

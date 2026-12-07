@@ -32,8 +32,8 @@ import {
 import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
-const ID = 'ariadne'
-const PATH = '/ariadne'
+const ID = 'ariadne-memory'
+const PATH = '/ariadne-memory'
 const POLL_MS = 10_000
 const POLL_BUSY_MS = 5_000
 const ERROR_CODES = ['storage_refused', 'not_ready', 'not_found', 'restricted', 'invalid_argument', 'unavailable']
@@ -76,7 +76,7 @@ const en = {
     invalid_argument: 'The request was not valid.',
     unavailable: 'Ariadne could not read its memory tree. It tries again on the next refresh.',
     unreachable:
-      'The Ariadne backend does not answer. Enable the ariadne plugin in Hermes (plugins.enabled) and restart.',
+      'The Ariadne backend does not answer. Enable the ariadne-memory plugin in Hermes (plugins.enabled) and restart.',
     unexpected: 'Ariadne answered something unexpected.'
   },
   pageTitle: 'Memory tree',
@@ -1672,7 +1672,7 @@ export default {
           id: 'open',
           area: PALETTE_AREA,
           data: {
-            id: 'ariadne.open',
+            id: 'ariadne-memory.open',
             keywords: ['ariadne', 'memory', 'tree', 'summary'],
             label: ctx.i18n.t('openCommand'),
             run: () => host.navigate(PATH)

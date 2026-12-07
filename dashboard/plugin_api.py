@@ -1,4 +1,4 @@
-"""Ariadne's UI backend: memory tree endpoints under ``/api/plugins/ariadne/``.
+"""Ariadne's UI backend: memory tree endpoints under ``/api/plugins/ariadne-memory/``.
 
 Hermes's web server imports this file for the desktop app and the webapp (``ctx.rest``
 in ``desktop/plugin.js``) once the plugin is in ``plugins.enabled``; requests are behind

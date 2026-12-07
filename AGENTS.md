@@ -9,9 +9,10 @@ archived text.
 ## Product
 
 Ariadne gives Hermes UniiChat-like memory (reference: UniiChat `Memory.ts` at
-`0500bf6`, attributed in `NOTICE`). It is one Hermes plugin, `ariadne`,
+`0500bf6`, attributed in `NOTICE`). It is one Hermes plugin, `ariadne-memory`,
 registering a memory provider (notes, mirror of built-in memory, recall, import)
-and a context engine (one memory tree per profile, with zoom and search). It is
+and a context engine named `ariadne` (one memory tree per profile, with zoom and
+search). It is
 the only engine: every package module must be used by it
 (`tests/test_tree_boundary.py`). Judge every change and every review finding
 against these behaviors:

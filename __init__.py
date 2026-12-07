@@ -1,10 +1,11 @@
-"""Hermes plugin root for Ariadne (installed by ``hermes plugins install``).
+"""Hermes plugin root for Ariadne (plugin ``ariadne-memory``, installed by ``hermes plugins install``).
 
-Registers a memory provider (``register_memory_provider``) and, when Hermes's
-LLM facade is available, a context engine (``register_context_engine``). Both
-are selected as ``ariadne``. Keep this module free of engine/provider classes:
-Hermes's context-engine directory loader scans module classes when no engine
-was registered, and must fall through to the general plugin's engine.
+Registers a memory provider (``register_memory_provider``; Hermes finds it by this
+directory, ``memory.provider: ariadne-memory``) and, when Hermes's LLM facade is
+available, the context engine, selected by its own name (``context.engine: ariadne``).
+This text must not name the engine contract: Hermes would list this directory as a
+second engine choice, ``ariadne-memory``, that never selects the engine. Keep this
+module free of classes: loaders scan module classes when nothing was registered.
 """
 
 

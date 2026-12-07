@@ -1,7 +1,7 @@
 # Contributing to Ariadne
 
-Ariadne is a small, experimental Hermes plugin: the `ariadne` memory provider and
-the `ariadne` context engine, which builds profile summaries in the background.
+Ariadne is a small, experimental Hermes plugin, `ariadne-memory`: a memory provider
+and the `ariadne` context engine, which builds profile summaries in the background.
 Read the [README](README.md) for what it does and [AGENTS.md](AGENTS.md) for the
 product contract and the data rules every change must keep.
 
