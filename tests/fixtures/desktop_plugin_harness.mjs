@@ -869,6 +869,14 @@ test('Details opens on a click and holds lanes, queue math, sources, entry count
   await finished.unmount()
 })
 
+test('a retry that is already due reads "shortly", never "in 0 s" (constructed: next_retry_in 0)', () => {
+  reset()
+  state.fixtures.status.lanes.import.next_retry_in = 0
+  const out = readable(page())
+  assert.match(out, /3 summaries delayed · next automatic retry shortly · search still works/)
+  assert.doesNotMatch(out, /in 0 s/)
+})
+
 test('error details show the exception type with its HTTP status only after opening', { skip: skipDom }, async () => {
   reset()
   const view = await mount(route().render())

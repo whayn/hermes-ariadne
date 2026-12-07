@@ -59,7 +59,7 @@ const en = {
   chipOpen: 'Click to open the memory tree.',
   chipOff: reason => `Ariadne memory is unavailable: ${reason}`,
   tipSummaries: (built, messages) => `${built} of ${messages} messages summarized`,
-  tipRetry: wait => `Summaries delayed · next automatic retry in ${wait} · search still works.`,
+  tipRetry: when => `Summaries delayed · next automatic retry ${when} · search still works.`,
   unknownTime: 'a while',
   error: {
     storage_refused: "Ariadne's storage folder was refused (permissions or links), so nothing is shown.",
@@ -79,14 +79,14 @@ const en = {
   progress: (built, messages) => `${built} of ${messages} messages summarized`,
   percent: pct => `${pct}%`,
   upToDate: messages => `✓ Memory tree up to date · ${messages} ${messages === 1 ? 'message' : 'messages'}`,
-  delayed: (count, wait) =>
-    `${count} ${count === 1 ? 'summary' : 'summaries'} delayed · next automatic retry in ${wait} · search still works`,
+  delayed: (count, when) =>
+    `${count} ${count === 1 ? 'summary' : 'summaries'} delayed · next automatic retry ${when} · search still works`,
   retryNow: 'Retry now',
   retryBusy: 'Retrying…',
   retryTitle: 'Retry the delayed summaries now. Each retry may cost a model call.',
   retryOk: count => (count === 1 ? 'Retrying 1 summary now' : `Retrying ${count} summaries now`),
   retryNothing: 'Nothing to retry',
-  retryNotRunning: wait => `Retry now needs Hermes running here; it retries automatically in ${wait}`,
+  retryNotRunning: when => `Retry now needs Hermes running here; it retries automatically ${when}`,
   retryError: {
     storage_refused: "Retry was refused: Ariadne's storage folder failed its checks.",
     unavailable: "Couldn't ask for a retry. It retries automatically.",
@@ -136,7 +136,7 @@ const en = {
   badgeVerbatim: 'Kept verbatim',
   badgeAsking: 'Summarizing',
   badgePending: 'Pending',
-  badgeRetrying: wait => `Retrying in ${wait}`,
+  badgeRetrying: when => `Retrying ${when}`,
   copyId: id => `Copy id ${id}`,
   readerTitle: 'Original message',
   closeReader: 'Close',
@@ -184,6 +184,15 @@ function wait(seconds) {
   const minutes = Math.round(s / 60)
 
   return minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+}
+
+// "in 47 min", or "shortly" once due (the builder picks it up on its next pass).
+function when(seconds) {
+  if (seconds === null || seconds === undefined) {
+    return 'later'
+  }
+
+  return num(seconds) < 1 ? 'shortly' : `in ${wait(seconds)}`
 }
 
 function bytes(count) {
@@ -518,7 +527,7 @@ function Chip() {
     'div',
     { className: 'flex flex-col gap-0.5' },
     h('div', {}, t('tipSummaries', built, messages)),
-    retrying > 0 && h('div', {}, t('tipRetry', retryIn === null ? t('unknownTime') : wait(retryIn))),
+    retrying > 0 && h('div', {}, t('tipRetry', when(retryIn))),
     h('div', {}, t('chipOpen'))
   )
 
@@ -666,7 +675,7 @@ function RetryNow({ lanes, refresh }) {
   if (result && result.ok) {
     message = num(result.rearmed) > 0 ? t('retryOk', num(result.rearmed)) : t('retryNothing')
   } else if (result && result.error === 'not_running') {
-    message = t('retryNotRunning', retryIn === null ? t('unknownTime') : wait(retryIn))
+    message = t('retryNotRunning', when(retryIn))
   } else if (result) {
     const known = result.error === 'storage_refused' || result.error === 'unavailable'
 
@@ -723,7 +732,7 @@ function Overview({ status, refresh }) {
           'div',
           { className: cn('flex items-center gap-1.5 text-sm', PRIMARY) },
           h(Codicon, { name: 'warning', size: '0.875rem' }),
-          t('delayed', retrying, retryIn === null ? t('unknownTime') : wait(retryIn))
+          t('delayed', retrying, when(retryIn))
         ),
         h(RetryNow, { lanes, refresh }),
         h(ErrorDetails, { lanes })
@@ -974,7 +983,7 @@ function StateBadge({ line }) {
   }
 
   if (line.state === 'retrying') {
-    return h('span', { className: BADGE }, h(StatusDot, { tone: 'warn' }), t('badgeRetrying', wait(line.retry_in)))
+    return h('span', { className: BADGE }, h(StatusDot, { tone: 'warn' }), t('badgeRetrying', when(line.retry_in)))
   }
 
   return h('span', { className: BADGE }, line.state === 'asking' ? t('badgeAsking') : t('badgePending'))
