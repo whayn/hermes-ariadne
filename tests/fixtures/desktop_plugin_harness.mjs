@@ -911,13 +911,17 @@ test('no toast while the user is on the page', async () => {
 
 // -- tests: interaction in a mounted tree (jsdom) ----------------------------
 
-let dom = null
+// Skip the mounted-tree tests only when the jsdom package is absent. An installed jsdom that
+// fails to load or start is a broken environment and must fail the run, not hide the tests.
+let jsdomPath = null
 try {
-  const { JSDOM } = need('jsdom')
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true })
-} catch {
-  dom = null
+  jsdomPath = need.resolve('jsdom')
+} catch (error) {
+  if (error && error.code !== 'MODULE_NOT_FOUND') throw error
 }
+const dom = jsdomPath
+  ? new (need(jsdomPath).JSDOM)('<!doctype html><html><body></body></html>', { pretendToBeVisual: true })
+  : null
 const skipDom = dom ? false : 'jsdom is not installed next to react in ARIADNE_REACT_DIR'
 let act = null
 let createRoot = null
@@ -1097,7 +1101,7 @@ test('Retry now when the retry is overdue and Hermes is not running says what it
   await later.unmount()
 })
 
-test('Retry now is busy while it runs, cannot be clicked twice, then reports how many are summarized', { skip: skipDom }, async () => {
+test('Retry now is busy while it runs, cannot be clicked twice, then says what the status shows', { skip: skipDom }, async () => {
   let release = null
   const run = await boot(
     (p, o) => new Promise(resolve => (release = () => resolve(CONSTRUCTED.retry_ok)))
@@ -1119,20 +1123,21 @@ test('Retry now is busy while it runs, cannot be clicked twice, then reports how
   await pressRetry()
   assert.equal(retried(), 1)
 
-  // a builder starts asking, then nothing is asked any more and nothing is delayed: all summarized
+  // a builder starts asking, then nothing is asked any more and nothing is delayed
   const lanes = lanesOf()
   Object.assign(state.fixtures.status.lanes.import, { asking: 1, retrying: 3 })
   await view.rerender()
   assert.match(view.container.textContent, /Retrying 3 summaries now/, 'still asking: no outcome yet')
   for (const lane of lanes) Object.assign(lane, { asking: 0, retrying: 0, waiting: 0, errors: {}, up_to_date: true, messages_built: lane.messages })
   await view.rerender()
-  assert.match(view.container.textContent, /Retried 3 — all summarized/)
-  assert.doesNotMatch(view.container.textContent, /Retrying…|Retry now/, 'nothing left to retry: no button')
+  // the status only shows that nothing is failing now: never a claim that everything is summarized
+  assert.match(view.container.textContent, /Retried 3 — none failing now/)
+  assert.doesNotMatch(view.container.textContent, /all summarized|Retrying…|Retry now/)
   await view.unmount()
   assert.equal(atomOf('retry').get(), null, 'a finished outcome is not shown again on the next visit')
 })
 
-test('Retry now reports how many are still failing, never more than it retried', { skip: skipDom }, async () => {
+test('Retry now reports how many are still failing once the builder is idle, never more than it retried', { skip: skipDom }, async () => {
   await boot(async () => CONSTRUCTED.retry_ok)
   for (const [failing, shown] of [[1, 1], [5, 3]]) {
     reset()
@@ -1143,13 +1148,15 @@ test('Retry now reports how many are still failing, never more than it retried',
     Object.assign(state.fixtures.status.lanes.import, { asking: 0, retrying: failing })
     await view.rerender()
     assert.ok(view.container.textContent.includes(`Retried 3 — ${shown} still failing`), `${failing}`)
+    assert.doesNotMatch(view.container.textContent, /still working|none failing/)
     assert.ok(buttonWith(view.container, 'Retry now'), 'the button comes back while something is delayed')
     await view.unmount()
   }
 })
 
-test('Retry now stops watching after two minutes and reports what the status says then', { skip: skipDom }, async () => {
+test('Retry now after two minutes without a settled status says it is still working', { skip: skipDom }, async () => {
   await boot(async () => CONSTRUCTED.retry_ok)
+  // never saw the builder ask: the status cannot show that the work settled
   reset()
   const view = await mount(route().render())
   mock.timers.enable({ apis: ['setTimeout'] })
@@ -1162,9 +1169,25 @@ test('Retry now stops watching after two minutes and reports what the status say
   } finally {
     mock.timers.reset()
   }
-  assert.match(view.container.textContent, /Retried 3 — 3 still failing/)
-  assert.ok(buttonWith(view.container, 'Retry now'))
+  assert.match(view.container.textContent, /Retried 3 — still working; it continues in the background/)
+  assert.doesNotMatch(view.container.textContent, /still failing|none failing|all summarized/)
+  assert.ok(buttonWith(view.container, 'Retry now'), 'the delayed ones can be retried again')
   await view.unmount()
+
+  // saw the builder ask, and it is still asking when the time is up
+  reset()
+  const busy = await mount(route().render())
+  mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    await click(buttonWith(busy.container, 'Retry now'))
+    Object.assign(state.fixtures.status.lanes.import, { asking: 1 })
+    await busy.rerender()
+    await act(async () => mock.timers.tick(120_000))
+  } finally {
+    mock.timers.reset()
+  }
+  assert.match(busy.container.textContent, /Retried 3 — still working; it continues in the background/)
+  await busy.unmount()
 })
 
 test('a group quotes its first message once: children starting with the same message do not repeat it', { skip: skipDom }, async () => {
@@ -1188,7 +1211,7 @@ test('a group quotes its first message once: children starting with the same mes
   await small.unmount()
 })
 
-test('the tree is walkable with the arrow keys and Enter', { skip: skipDom }, async () => {
+test('the tree is walkable with the arrow keys, Home and End', { skip: skipDom }, async () => {
   reset()
   const view = await mount(route().render())
   const rows = () => items(view.container)
@@ -1216,13 +1239,13 @@ test('the tree is walkable with the arrow keys and Enter', { skip: skipDom }, as
   await view.unmount()
 })
 
-test('Enter on a one-message row opens the reader; the breadcrumb and Collapse all work', { skip: skipDom }, async () => {
+test('activating a one-message row (a click) opens the reader; the breadcrumb and Collapse all work', { skip: skipDom }, async () => {
   reset()
   FOCUS().set({ id: 0, n: 2, seq: 9 })
   const view = await mount(route().render())
   const leaves = () => items(view.container).filter(r => r.getAttribute('aria-expanded') === null)
   assert.ok(leaves().length >= 2)
-  await click(leaves()[0]) // a button: Enter presses it
+  await click(leaves()[0]) // the row is a button: a click is its activation (the fake DOM does not turn Enter into one)
   assert.equal(atomOf('reader').get(), 0)
   assert.match(view.container.querySelector('section').textContent, /Sourdough starter that will not rise/)
   await click(buttonWith(view.container, 'Close'))
@@ -1327,4 +1350,109 @@ test('the reader steps with the buttons and with ↑ ↓ / k j while it has focu
   await click(buttonWith(section(), 'Next ↓'))
   assert.equal(atomOf('reader').get(), 1)
   await view.unmount()
+})
+
+// -- CodeRabbit round: kept answers, search paging, tab stop ------------------
+
+test('the reader keeps its last answer only for the same message, never for another one', { skip: skipDom }, async () => {
+  reset()
+  atomOf('reader').set(1)
+  const view = await mount(route().render())
+  const section = () => view.container.querySelector('section')
+  const original = section()
+  await act(async () => void original.focus())
+  assert.match(section().textContent, /answer 0 on sourdough starter/)
+  assert.ok(!buttonWith(section(), '↑ Previous').disabled && !buttonWith(section(), 'Next ↓').disabled)
+  // the same message while the backend stops answering: its last answer stays
+  state.fixtures.message_1 = { ok: false, error: 'unreachable' }
+  await view.rerender()
+  assert.match(section().textContent, /answer 0 on sourdough starter/, 'same key: kept')
+  assert.ok(!buttonWith(section(), 'Next ↓').disabled)
+  // another message that cannot be read: nothing of message 1, no neighbours from it
+  state.fixtures.message_0 = { ok: false, error: 'unreachable' }
+  await press(original, 'ArrowUp')
+  assert.equal(atomOf('reader').get(), 0)
+  assert.equal(section(), original, 'the panel stays mounted')
+  assert.equal(document.activeElement, original, 'and focused')
+  assert.match(section().textContent, /backend does not answer/)
+  assert.doesNotMatch(section().textContent, /answer 0 on sourdough|question 0 about sourdough/)
+  assert.ok(buttonWith(section(), '↑ Previous').disabled && buttonWith(section(), 'Next ↓').disabled, 'neighbours of message 1 are not offered')
+  await press(original, 'ArrowDown')
+  assert.equal(atomOf('reader').get(), 0, 'no stepping on neighbours that belong to another message')
+  await view.unmount()
+})
+
+test('search: an empty page with more to search is not "no matches"; only the last empty page is', { skip: skipDom }, async () => {
+  reset()
+  // constructed: the first page searched 20 messages and found none, an older page remains
+  state.fixtures.search_train = { ok: true, query: 'train', results: [], truncated: true, next_cursor: '[100, "train"]', restricted_skipped: 0 }
+  state.fixtures.search_older = { ok: true, query: 'train', results: [], truncated: false, next_cursor: null, restricted_skipped: 0 }
+  atomOf('search').set('train')
+  const view = await mount(route().render())
+  let text = view.container.textContent
+  assert.match(text, /No matches in the latest messages searched so far/)
+  assert.ok(buttonWith(view.container, 'Older results'))
+  assert.doesNotMatch(text, /No matching messages/)
+  assert.doesNotMatch(text, /\d+\+? match/, 'no count line for zero hits')
+  // the older page has none either and nothing is left: now it is final
+  await click(buttonWith(view.container, 'Older results'))
+  text = view.container.textContent
+  assert.match(text, /No matching messages\. Search is exact and case-sensitive\./)
+  assert.doesNotMatch(text, /so far/)
+  assert.equal(buttonWith(view.container, 'Older results'), undefined)
+  assert.doesNotMatch(text, /\d+\+? match/)
+  await view.unmount()
+
+  // the older page finds one: the count is of what was found, and the first page says nothing more
+  reset()
+  state.fixtures.search_train = { ok: true, query: 'train', results: [], truncated: true, next_cursor: '[100, "train"]', restricted_skipped: 0 }
+  atomOf('search').set('train')
+  const found = await mount(route().render())
+  await click(buttonWith(found.container, 'Older results'))
+  text = found.container.textContent
+  assert.match(text, /older hit: a week of train travel/)
+  assert.match(text, /1 match(?!es)/)
+  assert.doesNotMatch(text, /No matching messages|so far/)
+  await found.unmount()
+})
+
+test('exactly one row is the tab stop after Collapse all, a breadcrumb jump or a refresh that drops the focused row', { skip: skipDom }, async () => {
+  const stops = view => items(view.container).filter(r => r.getAttribute('tabindex') === '0')
+  const keys = view => stops(view).map(r => r.parentElement.textContent.match(/\d+\+\d+$/)?.[0])
+
+  // Collapse all while a child holds the tab stop
+  reset()
+  const view = await mount(route().render())
+  await act(async () => void items(view.container)[0].focus())
+  await press(items(view.container)[0], 'ArrowRight')
+  await press(items(view.container)[0], 'ArrowRight')
+  assert.deepEqual(keys(view), ['0+64'], 'a child is the tab stop')
+  await click(buttonWith(view.container, 'Collapse all'))
+  assert.equal(items(view.container).length, 4)
+  assert.deepEqual(keys(view), ['0+128'], 'the first root is reachable again')
+  await view.unmount()
+
+  // a breadcrumb jump closes the row that held the tab stop
+  reset()
+  FOCUS().set({ id: 0, n: 4, seq: 11 })
+  const jump = await mount(route().render())
+  const child = items(jump.container).find(r => r.parentElement.textContent.endsWith('0+2'))
+  await act(async () => void child.focus())
+  assert.deepEqual(keys(jump), ['0+2'])
+  await click(buttonWith(jump.container.querySelector('nav'), '0+32'))
+  assert.equal(stops(jump).length, 1)
+  assert.ok(!items(jump.container).some(r => r.parentElement.textContent.endsWith('0+2')), 'the focused row is gone')
+  assert.equal(keys(jump)[0], '0+128', 'the first root takes the tab stop')
+  await jump.unmount()
+
+  // a roots refresh without the focused row
+  reset()
+  const refreshed = await mount(route().render())
+  await act(async () => void items(refreshed.container)[1].focus())
+  assert.deepEqual(keys(refreshed), ['128+64'])
+  state.fixtures.roots.lines = state.fixtures.roots.lines.filter(l => l.id !== 128)
+  await refreshed.rerender()
+  assert.equal(items(refreshed.container).length, 3)
+  assert.deepEqual(keys(refreshed), ['0+128'])
+  await refreshed.unmount()
 })

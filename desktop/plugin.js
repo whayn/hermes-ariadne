@@ -95,7 +95,8 @@ const en = {
   retryNothing: 'Nothing to retry',
   retryNotRunning: when => `Retry now needs Hermes running here; it retries automatically ${when}`,
   retryNotRunningLate: when => `Retry now needs Hermes running here; the next automatic retry ${when}`,
-  retriedAll: count => `Retried ${count} — all summarized`,
+  retriedNone: count => `Retried ${count} — none failing now`,
+  retriedBusy: count => `Retried ${count} — still working; it continues in the background`,
   retriedSome: (count, failing) => `Retried ${count} — ${failing} still failing`,
   retryError: {
     storage_refused: "Retry was refused: Ariadne's storage folder failed its checks.",
@@ -136,6 +137,7 @@ const en = {
   clearSearch: 'Clear search',
   matches: (count, more) => `${count}${more ? '+' : ''} ${count === 1 && !more ? 'match' : 'matches'}`,
   noResults: 'No matching messages. Search is exact and case-sensitive.',
+  noResultsYet: 'No matches in the latest messages searched so far.',
   restrictedSkipped: count => `${count} restricted messages are not shown.`,
   olderResults: 'Older results',
   openMessage: 'Open this message',
@@ -493,14 +495,18 @@ function useApi(key, path, params, every) {
     retry: false
   })
 
-  const kept = useRef(null)
+  // The last good answer is kept per query key: another key never shows it.
+  const kept = useRef({ key: '', data: null })
   const data = query.data
+  const keyText = JSON.stringify(key)
 
   if (data && data.ok) {
-    kept.current = data
+    kept.current = { key: keyText, data }
   }
 
-  return { data: data && data.error === 'unreachable' && kept.current ? kept.current : data }
+  const reuse = data && data.error === 'unreachable' && kept.current.key === keyText
+
+  return { data: reuse ? kept.current.data : data }
 }
 
 // -- shared pieces -----------------------------------------------------------
@@ -749,17 +755,18 @@ function RetryNow({ lanes, refresh }) {
   const asking = sum(lanes, 'asking')
   const retrying = sum(lanes, 'retrying')
   const waiting = sum(lanes, 'waiting')
-  const latest = useRef(0)
+  const latest = useRef({ asking: 0, retrying: 0 })
   const watching = Boolean(run && run.phase === 'watching')
   const busyNow = Boolean(run && (run.phase === 'posting' || watching))
 
-  latest.current = retrying
+  latest.current = { asking, retrying }
 
-  const finish = () => {
+  // `settled`: the status showed the builder asking, and now nothing is asked or delayed.
+  const finish = outcome => {
     const now = $retry.get()
 
     if (now && now.phase === 'watching') {
-      $retry.set({ phase: 'done', rearmed: now.rearmed, failing: Math.min(latest.current, now.rearmed) })
+      $retry.set({ phase: 'done', rearmed: now.rearmed, ...outcome })
     }
   }
 
@@ -771,17 +778,26 @@ function RetryNow({ lanes, refresh }) {
     if (asking > 0 && !run.saw) {
       $retry.set({ ...run, saw: true })
     } else if (asking === 0 && (run.saw || (retrying === 0 && waiting === 0))) {
-      finish()
+      finish({ failing: Math.min(retrying, run.rearmed) })
     }
   }, [run, asking, retrying, waiting])
 
-  // Nothing seen to ask in two minutes: report what the status says now.
+  // After two minutes the outcome is only claimed if the status shows the work settled.
   useEffect(() => {
     if (!watching) {
       return undefined
     }
 
-    const id = setTimeout(finish, Math.max(0, WATCH_MS - (Date.now() - run.startedAt)))
+    const id = setTimeout(
+      () => {
+        const now = $retry.get()
+        const { asking: askingNow, retrying: retryingNow } = latest.current
+        const settled = Boolean(now && now.saw && askingNow === 0 && retryingNow === 0)
+
+        finish(settled ? { failing: 0 } : { unsettled: true })
+      },
+      Math.max(0, WATCH_MS - (Date.now() - run.startedAt))
+    )
 
     return () => clearTimeout(id)
   }, [watching])
@@ -807,7 +823,11 @@ function RetryNow({ lanes, refresh }) {
   if (watching) {
     message = t('retryOk', run.rearmed)
   } else if (run && run.phase === 'done' && !answer) {
-    message = run.failing > 0 ? t('retriedSome', run.rearmed, run.failing) : t('retriedAll', run.rearmed)
+    message = run.unsettled
+      ? t('retriedBusy', run.rearmed)
+      : run.failing > 0
+        ? t('retriedSome', run.rearmed, run.failing)
+        : t('retriedNone', run.rearmed)
   } else if (answer && answer.ok) {
     message = t('retryNothing')
   } else if (answer && answer.error === 'not_running') {
@@ -920,7 +940,11 @@ function SearchPart({ q, cursor, before }) {
     return h(
       'div',
       { className: 'flex flex-col gap-1' },
-      before === 0 && results.length === 0 && h('div', { className: cn('text-xs', MUTED) }, t('noResults')),
+      // an empty page is only "no matches" when nothing older is left to search
+      before === 0 &&
+        results.length === 0 &&
+        (more === null || older === null) &&
+        h('div', { className: cn('text-xs', MUTED) }, t(more === null ? 'noResults' : 'noResultsYet')),
       before === 0 && older === null && results.length > 0 && count(t('matches', total, Boolean(more))),
       results.map(hit => h(Hit, { hit, key: `${hit.id}` })),
       num(data.restricted_skipped) > 0 &&
@@ -1306,7 +1330,7 @@ function Line({ line, level, parentText, parentPreview, titles }) {
           onFocus: () => ctx.setActive(key),
           onKeyDown: event => treeKey(event, { ctx, key, leaf, level, open }),
           role: 'treeitem',
-          tabIndex: (ctx.active ?? ctx.first) === key ? 0 : -1,
+          tabIndex: ctx.stop === key ? 0 : -1,
           type: 'button'
         },
         h(Codicon, { name: leaf ? 'comment' : open ? 'chevron-down' : 'chevron-right', size: '0.75rem' }),
@@ -1419,6 +1443,23 @@ function Breadcrumb({ lines, current, onReveal, onRoot, total }) {
   )
 }
 
+// Is the row `key` on screen? A root line is; any other is when its parent line is open and on screen.
+function shown(key, roots, open) {
+  const [id, n] = key.split('+').map(Number)
+
+  if (roots.has(key)) {
+    return true
+  }
+
+  const size = n * 2
+
+  return (
+    size <= MAX_ROW_N &&
+    open.has(keyOf(Math.floor(id / size) * size, size)) &&
+    shown(keyOf(Math.floor(id / size) * size, size), roots, open)
+  )
+}
+
 const openPath = (id, n) => new Set(ancestry(id, n, MAX_ROW_N).map(c => keyOf(c.id, c.n)))
 
 function Tree({ focus }) {
@@ -1470,10 +1511,13 @@ function Tree({ focus }) {
     const first = lines.length ? keyOf(lines[0].id, lines[0].n) : null
     const covered = !focus || lines.some(line => within({ id: num(line.id), n: num(line.n) }, focus))
     const titles = titlesOf(data.conversations)
+    const roots = new Set(lines.map(line => keyOf(line.id, line.n)))
+    // the tab stop stays on a row that exists; otherwise on the first root
+    const stop = active !== null && shown(active, roots, open) ? active : first
 
     return h(
       TreeContext.Provider,
-      { value: { active, first, focus, open, read, reader, setActive, toggle, treeRef } },
+      { value: { first, focus, open, read, reader, setActive, stop, toggle, treeRef } },
       h(
         'div',
         { className: 'flex min-w-0 flex-col gap-1' },
