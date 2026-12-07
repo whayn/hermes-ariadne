@@ -164,15 +164,17 @@ def test_status_command_and_cli_read_the_profile_tree(tmp_path, monkeypatch, cap
 def test_commands_are_ariadne_memory_and_tree_never_the_other_plugins_names():
     """#104: ``/ariadne`` and ``hermes ariadne`` belong to an unrelated plugin named
     ``ariadne``; ``/tree`` is a short alias of ``/ariadne-memory`` (same handler)."""
-    from hermes_cli.commands import resolve_command, retired_command
+    import hermes_cli.commands as commands
 
+    # the pinned CI Hermes has no retired commands; newer ones check those too
+    retired = getattr(commands, "retired_command", lambda name: None)
     ctx = CommandContext()
     load_root().register(ctx)
     assert set(ctx.commands) == {"ariadne-memory", "tree"}
     assert ctx.commands["tree"] is ctx.commands["ariadne-memory"]
     assert set(ctx.cli) == {"ariadne-memory"}
     for name in ctx.commands:  # Hermes skips a plugin command that shadows a built-in one
-        assert resolve_command(name) is None and retired_command(name) is None
+        assert commands.resolve_command(name) is None and retired(name) is None
 
 
 def test_commands_need_the_full_context():
