@@ -692,24 +692,66 @@ class TreeStore:
                 )
             }
 
-    def spans(self, parts):
-        """``{part: (earliest date, latest date, imported messages)}`` for parts inside the
-        log, in one snapshot. Log order is not date order (imports keep their own dates);
-        dates are the stored ISO text, None when none is known."""
+    def line_facts(self, parts, *, names=2):
+        """``{part: facts}`` for parts inside the log, in one snapshot. Facts: ``first`` and
+        ``last`` (earliest and latest stored date; log order is not date order, imports keep
+        their own dates), ``undated`` and ``imported`` message counts, ``conversations``,
+        ``titles`` (up to ``names`` conversation titles, most messages first) and
+        ``sources`` (up to ``names`` distinct import sources)."""
         parts = [_part(part) for part in parts]
         found = {}
         with self._connect(write=False) as conn:
             if conn is None:
                 return found
             for part in parts:
-                rows, earliest, latest, imported = conn.execute(
-                    "SELECT count(*), min(date), max(date), "
-                    "coalesce(sum(origin='import'), 0) FROM log WHERE position>=? AND position<?",
-                    (part.start, part.stop),
+                bounds = (part.start, part.stop)
+                rows, first, last, imported, undated = conn.execute(
+                    "SELECT count(*), min(date), max(date), coalesce(sum(origin='import'), 0), "
+                    "coalesce(sum(date IS NULL), 0) FROM log WHERE position>=? AND position<?",
+                    bounds,
                 ).fetchone()
-                if rows == part.count:
-                    found[part] = (earliest, latest, imported)
+                if rows != part.count:
+                    continue
+                per = conn.execute(
+                    "SELECT l.session_id, count(*), s.title, s.source, s.origin FROM log l "
+                    "LEFT JOIN sessions s ON s.session_id=l.session_id "
+                    "WHERE l.position>=? AND l.position<? GROUP BY l.session_id",
+                    bounds,
+                ).fetchall()
+                ranked = sorted(per, key=lambda row: (-row[1], row[0]))
+                titles = [row[2] for row in ranked if isinstance(row[2], str) and row[2]][:names]
+                sources = sorted(
+                    {row[3] for row in per if row[4] == "import" and isinstance(row[3], str)}
+                )[:names]
+                found[part] = dict(
+                    first=first,
+                    last=last,
+                    imported=imported,
+                    undated=undated,
+                    conversations=len(per),
+                    titles=titles,
+                    sources=sources,
+                )
         return found
+
+    def neighbours(self, session_id, position):
+        """Positions of the previous and next message of ``session_id`` around ``position``
+        (None at either end)."""
+        session_id = _session_id(session_id)
+        if type(position) is not int or position < 0:
+            raise ValueError("invalid position")
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return None, None
+            (before,) = conn.execute(
+                "SELECT max(position) FROM log WHERE session_id=? AND position<?",
+                (session_id, position),
+            ).fetchone()
+            (after,) = conn.execute(
+                "SELECT min(position) FROM log WHERE session_id=? AND position>?",
+                (session_id, position),
+            ).fetchone()
+            return before, after
 
     def origins(self, count):
         """``bytes`` with 1 at each of the first ``count`` positions that is an import."""

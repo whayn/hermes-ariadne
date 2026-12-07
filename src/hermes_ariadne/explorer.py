@@ -30,6 +30,8 @@ from .tree_builder import LANES, lane_totals
 MAX_ID = 1 << 62
 MAX_N = 1 << 30
 IMPORT_SOURCES = 50  # source groups listed in status, oldest first
+PREVIEW_CHARS = 160  # start of the first readable message of a line without a summary
+PREVIEW_TRIES = 8  # messages looked at for it (restricted or empty ones are skipped)
 
 
 class NotFound(LookupError):
@@ -112,6 +114,7 @@ def read_message(store, home, position, *, at, max_chars):
     )
     if page["has_more"]:
         result["next_at"] = at + len(page["content"])
+    result["previous"], result["next"] = store.neighbours(entry.session_id, position)
     return result
 
 
@@ -232,6 +235,7 @@ def status(store, *, now=None):
     errors = {name: {} for name in LANES}
     most = dict.fromkeys(LANES, 0)
     due: dict[str, int | None] = dict.fromkeys(LANES)
+    due_at: dict[str, float | None] = dict.fromkeys(LANES)
     for part, job in jobs.items():
         name = lane(part)
         if job.state == "reserved":
@@ -244,6 +248,8 @@ def status(store, *, now=None):
             wait = _due_in(job, now)
             earliest = due[name]
             due[name] = wait if earliest is None else min(earliest, wait)
+            at = job.retry_at if job.retry_at is not None else now
+            due_at[name] = at if due_at[name] is None else min(due_at[name], at)
     lanes = {}
     for name in LANES:
         built, summaries = tally[name]["built"], totals[name]["summaries"]
@@ -257,6 +263,7 @@ def status(store, *, now=None):
             "asking": tally[name]["asking"],
             "retrying": tally[name]["retrying"],
             "next_retry_in": due[name],
+            "next_retry_at": due_at[name],
             "errors": errors[name],
             "most_failures": most[name],
             "up_to_date": built == summaries,
@@ -283,19 +290,20 @@ def status(store, *, now=None):
 # -- browsing ----------------------------------------------------------------------------
 
 
-def _line(part, nodes, jobs, spans, now):
+_NO_FACTS = dict(
+    first=None, last=None, imported=0, undated=0, conversations=0, titles=[], sources=[]
+)
+
+
+def _line(part, nodes, jobs, facts, now):
     """One line of the tree with its build state (``built``, ``asking``, ``retrying``,
-    ``queued`` for a re-armed retry, else ``waiting``), the dates of its first and last
-    message and how many of its messages are imported."""
-    first, last, imported = spans.get(part, (None, None, 0))
+    ``queued`` for a re-armed retry, else ``waiting``) and ``TreeStore.line_facts``."""
     line = {
         "id": part.start,
         "n": part.count,
         "text": None,
         "state": "waiting",
-        "first": first,
-        "last": last,
-        "imported": imported,
+        **facts.get(part, _NO_FACTS),
     }
     job = jobs.get(part)
     if part in nodes:
@@ -308,26 +316,51 @@ def _line(part, nodes, jobs, spans, now):
             failures=job.failures,
             error=job.error_type or "unknown",
             retry_in=_due_in(job, now),
+            retry_at=job.retry_at,
         )
     elif job is not None and job.state == "armed":
         line["state"] = "queued"
     return line
 
 
-def _lines(store, parts, now):
+def _preview(store, home, part):
+    """``{role, text}``: the start of the first readable message of ``part`` (restricted
+    and empty ones skipped, at most ``PREVIEW_TRIES``), or None."""
+    reader = ArchiveReader(home)
+    for entry in store.entries(part.start, min(part.stop, part.start + PREVIEW_TRIES)):
+        if entry.restricted:
+            continue
+        try:
+            page = reader.event(entry.session_id, entry.event_id, max_chars=PREVIEW_CHARS * 4)
+        except RestrictedEvidence:
+            continue
+        text = " ".join(str(page["content"]).split()) if page else ""
+        if text:
+            return {"role": page["role"], "text": text[:PREVIEW_CHARS]}
+    return None
+
+
+def _lines(store, parts, now, home=None):
     # Jobs before nodes: a call that finishes between the two reads shows as built (or
     # still asking), never as waiting.
     jobs = store.jobs_for(parts)
     nodes = store.nodes_for(parts)
-    spans = store.spans(parts)
-    lines = [_line(part, nodes, jobs, spans, now) for part in parts]
+    facts = store.line_facts(parts)
+    lines = [_line(part, nodes, jobs, facts, now) for part in parts]
+    if home is not None:
+        for part, line in zip(parts, lines, strict=True):
+            if line["state"] != "built":
+                preview = _preview(store, home, part)
+                if preview is not None:
+                    line["preview"] = preview
     texts = [line["text"] for line in lines if line["text"]]
     return lines, _legend(store, texts)
 
 
-def roots(store, *, now=None):
+def roots(store, *, now=None, home=None):
     """The tree's top lines: the largest complete blocks covering every message, oldest
-    first (one per set bit of the message count)."""
+    first (one per set bit of the message count). With ``home``, a line without a
+    summary carries a ``preview`` of its first readable message (archived text)."""
     now = time.time() if now is None else now
     count = store.count()
     parts, start = [], 0
@@ -335,19 +368,20 @@ def roots(store, *, now=None):
         if count >> level & 1:
             parts.append(Part(level, start >> level))
             start += 1 << level
-    lines, conversations = _lines(store, parts, now)
+    lines, conversations = _lines(store, parts, now, home)
     return {"messages": count, "lines": lines, "conversations": conversations}
 
 
-def children(store, position, n, *, now=None):
-    """The two lines under ``id+n`` (n >= 2) with their build state."""
+def children(store, position, n, *, now=None, home=None):
+    """The two lines under ``id+n`` (n >= 2) with their build state (``preview`` as in
+    ``roots``)."""
     now = time.time() if now is None else now
     part = _part(position, n)
     if n < 2:
         raise ValueError("a message has no lines under it")
     if part.stop > store.count():
         raise NotFound(position)
-    lines, conversations = _lines(store, part.children, now)
+    lines, conversations = _lines(store, part.children, now, home)
     return {"id": position, "n": n, "lines": lines, "conversations": conversations}
 
 

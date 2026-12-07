@@ -97,6 +97,9 @@ def test_endpoints_browse_read_and_search_the_tree(client, home):
     assert roots["note"].startswith("Historical data")
     lines = get(client, "/children", id=0, n=2)["lines"]
     assert [line["state"] for line in lines] == ["waiting", "waiting"]
+    assert lines[1]["preview"] == {"role": "user", "text": f"message 1 {SENTINEL}"}
+    page = get(client, "/message", id=1)
+    assert (page["previous"], page["next"]) == (0, 2)
     page = get(client, "/message", id=1)
     assert page["ok"] and page["content"] == f"message 1 {SENTINEL}"
     hits = get(client, "/search", q=SENTINEL, limit=2)

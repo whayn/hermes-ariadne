@@ -91,12 +91,12 @@ def status():
 
 @router.get("/roots")
 def roots():
-    return _answer(lambda explorer, store, home: explorer.roots(store))
+    return _answer(lambda explorer, store, home: explorer.roots(store, home=home))
 
 
 @router.get("/children")
 def children(id: int, n: int):
-    return _answer(lambda explorer, store, home: explorer.children(store, id, n))
+    return _answer(lambda explorer, store, home: explorer.children(store, id, n, home=home))
 
 
 @router.get("/message")

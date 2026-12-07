@@ -328,7 +328,10 @@ def test_lines_carry_their_build_state(home, log):
     attempt = store.reserve(Part(1, 0), 1, "o", max_jobs=0, max_total_bytes=0)
     store.finish(Part(1, 0), "pair", owner="o", attempt=attempt)
 
-    span = {"first": DATE, "last": DATE, "imported": 0}
+    span = {
+        "first": DATE, "last": DATE, "imported": 0, "undated": 0,
+        "conversations": 1, "titles": [], "sources": [],
+    }  # fmt: skip
 
     def states(position, n):
         return explorer.children(ro(home), position, n, now=100.0)["lines"]
@@ -344,7 +347,7 @@ def test_lines_carry_their_build_state(home, log):
     retrying, _ = states(4, 2)
     assert retrying == {
         "id": 4, "n": 1, "text": None, "state": "retrying",
-        "failures": 1, "error": "Boom", "retry_in": 60, **span,
+        "failures": 1, "error": "Boom", "retry_in": 60, "retry_at": 160.0, **span,
     }  # fmt: skip
     queued, _ = states(6, 2)
     assert queued["state"] == "queued"
@@ -494,3 +497,90 @@ def test_search_hits_and_messages_name_their_conversation_and_lane(home, log):
     assert (hit["title"], hit["origin"]) == ("Trip", "import")
     page = explorer.read_message(ro(home), home, hit["id"], at=0, max_chars=100)
     assert page["title"] == "Trip"
+
+
+def test_lines_name_their_conversations_sources_and_undated_messages(home, log):
+    from hermes_ariadne.importer import Importer
+
+    imp = Importer(home)
+    imp.import_batch("a", [{"role": "user", "content": f"a{i}"} for i in range(3)], title="Alpha",
+                     source={"file": "one.json"})  # fmt: skip
+    imp.import_batch(
+        "b", [{"role": "user", "content": "b"}], title="Beta", source={"file": "two.json"}
+    )
+    log.add("live", session="live-1")
+    log.add("live again", session="live-1")
+    log.add("other", session="live-2")
+    log.add("other again", session="live-2")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET date=NULL WHERE position IN (0, 1, 2, 3)")
+    (block,) = explorer.roots(ro(home))["lines"]  # 8 messages, one line
+    assert block["conversations"] == 4 and block["undated"] == 4
+    assert block["titles"] == ["Alpha", "Beta"]  # titled conversations, most messages first
+    assert sorted(block["sources"]) == ['{"file":"one.json"}', '{"file":"two.json"}']
+    left, right = explorer.children(ro(home), 0, 8)["lines"]
+    assert (left["conversations"], left["undated"], left["sources"]) == (
+        2,
+        4,
+        sorted(left["sources"]),
+    )
+    assert (right["conversations"], right["undated"], right["sources"]) == (2, 0, [])
+
+
+def test_lines_without_a_summary_preview_their_first_readable_message(home, log):
+    log.add("first <b>words</b>   of the archive " + "x" * 400)
+    log.add("second")
+    log.add("third")
+    log.add("fourth")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET restricted=1 WHERE position=2")
+    TreeStore(home).put_node(Part(0, 1), "built leaf")
+    (block,) = explorer.roots(ro(home), home=home)["lines"]
+    assert block["preview"]["role"] == "user"
+    assert block["preview"]["text"].startswith("first <b>words</b> of the archive x")
+    assert len(block["preview"]["text"]) <= explorer.PREVIEW_CHARS
+    first, second = explorer.children(ro(home), 0, 2, home=home)["lines"]
+    assert first["preview"]["text"].startswith("first") and "preview" not in second
+    restricted, fourth = explorer.children(ro(home), 2, 2, home=home)["lines"]
+    assert "preview" not in restricted and fourth["preview"]["text"] == "fourth"
+    (pair, _) = explorer.children(ro(home), 0, 4, home=home)["lines"]
+    assert pair["preview"]["text"].startswith("first")
+    assert "preview" not in explorer.roots(ro(home))["lines"][0]  # no archive, no preview
+    (skipping,) = [explorer.children(ro(home), 2, 2, home=home)["lines"][0]]
+    assert "preview" not in skipping
+
+
+def test_a_restricted_first_message_is_skipped_in_a_group_preview(home, log):
+    for text in ("secret " + SENTINEL, "open text"):
+        log.add(text)
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET restricted=1 WHERE position=0")
+    (pair,) = explorer.roots(ro(home), home=home)["lines"]
+    assert pair["preview"]["text"] == "open text" and SENTINEL not in json.dumps(pair)
+
+
+def test_messages_link_the_previous_and_next_message_of_their_conversation(home, log):
+    log.add("a1", session="a")
+    log.add("b1", session="b")
+    log.add("a2", session="a")
+    log.add("a3", session="a")
+    middle = explorer.read_message(ro(home), home, 2, at=0, max_chars=100)
+    assert (middle["previous"], middle["next"]) == (0, 3)
+    first = explorer.read_message(ro(home), home, 0, at=0, max_chars=100)
+    assert (first["previous"], first["next"]) == (None, 2)
+    alone = explorer.read_message(ro(home), home, 1, at=0, max_chars=100)
+    assert (alone["previous"], alone["next"]) == (None, None)
+
+
+def test_retries_carry_their_time_as_well_as_the_wait(home, log):
+    for i in range(2):
+        log.add(long(str(i)))
+    store = TreeStore(home)
+    attempt = store.reserve(Part(0, 0), 1, "o", max_jobs=0, max_total_bytes=0)
+    store.mark(Part(0, 0), "uncertain", "E", owner="o", attempt=attempt, schedule=lambda f: 1000.0)
+    lane = explorer.status(ro(home), now=400.0)["lanes"]["live"]
+    assert (lane["next_retry_in"], lane["next_retry_at"]) == (600, 1000.0)
+    overdue = explorer.status(ro(home), now=5000.0)["lanes"]["live"]
+    assert (overdue["next_retry_in"], overdue["next_retry_at"]) == (0, 1000.0)
+    (line, _) = explorer.children(ro(home), 0, 2, now=400.0)["lines"]
+    assert (line["retry_in"], line["retry_at"]) == (600, 1000.0)
