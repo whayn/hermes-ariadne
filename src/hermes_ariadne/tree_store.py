@@ -676,6 +676,90 @@ class TreeStore:
             ).fetchone()
             return leaves, parents
 
+    def lane_node_counts(self, count):
+        """``{(origin, is_leaf): built nodes}`` inside the first ``count`` positions, each
+        node counted in the origin of its last message (one aggregate, no text)."""
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return {}
+            return {
+                (origin, bool(leaf)): built
+                for origin, leaf, built in conn.execute(
+                    "SELECT l.origin, n.level = 0, count(*) FROM nodes n "
+                    "JOIN log l ON l.position = ((n.idx + 1) << n.level) - 1 "
+                    "WHERE l.position < ? GROUP BY 1, 2",
+                    (count,),
+                )
+            }
+
+    def origins(self, count):
+        """``bytes`` with 1 at each of the first ``count`` positions that is an import."""
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return b""
+            flags = bytes(
+                origin == "import"
+                for (origin,) in conn.execute(
+                    "SELECT origin FROM log WHERE position < ? ORDER BY position", (count,)
+                )
+            )
+        if len(flags) != count:
+            raise RuntimeError("profile log has a gap")
+        return flags
+
+    def import_sources(self, count, limit):
+        """Imported conversations before ``count`` grouped by their ``source`` text: up to
+        ``limit`` ``(source, conversations, messages, messages built)`` by first position."""
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return []
+            return [
+                (_text(source), conversations, messages, built)
+                for source, conversations, messages, built, _first in conn.execute(
+                    "SELECT s.source, count(DISTINCT s.session_id), count(l.position), "
+                    "count(n.idx), min(s.first_position) FROM sessions s "
+                    "JOIN log l ON l.session_id = s.session_id AND l.position < ? "
+                    "LEFT JOIN nodes n ON n.level = 0 AND n.idx = l.position "
+                    "WHERE s.origin = 'import' GROUP BY s.source "
+                    "ORDER BY min(s.first_position) LIMIT ?",
+                    (count, limit),
+                )
+            ]
+
+    def open_jobs(self, count):
+        """``{Part: Job}`` of the ``reserved`` and ``uncertain`` jobs inside the first
+        ``count`` positions: what status needs, without reading every finished job."""
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return MappingProxyType({})
+            return MappingProxyType(
+                {
+                    Part(level, idx): Job(*rest)
+                    for level, idx, *rest in conn.execute(
+                        f"SELECT {_JOB_COLUMNS} FROM jobs WHERE state IN ('reserved', 'uncertain') "
+                        "AND ((idx + 1) << level) <= ?",
+                        (count,),
+                    )
+                }
+            )
+
+    def jobs_for(self, parts):
+        """Read-only ``{Part: Job}`` of the jobs among ``parts`` (one snapshot)."""
+        wanted = sorted({_part(part) for part in parts}, key=lambda p: (p.level, p.index))
+        found = {}
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return MappingProxyType(found)
+            for start in range(0, len(wanted), 400):
+                chunk = wanted[start : start + 400]
+                clause = " OR ".join("(level=? AND idx=?)" for _ in chunk)
+                args = [value for part in chunk for value in (part.level, part.index)]
+                for level, idx, *rest in conn.execute(
+                    f"SELECT {_JOB_COLUMNS} FROM jobs WHERE " + clause, args
+                ):
+                    found[Part(level, idx)] = Job(*rest)
+        return MappingProxyType(found)
+
     def put_node(self, part, text):
         """Store a built node; False (unchanged) when it already exists.
 
@@ -1017,6 +1101,45 @@ class TreeStore:
                 if rows or skipped:
                     plan.append((_session_id(session_id), rows, skipped))
             return plan
+        finally:
+            conn.close()
+
+
+class StoreNotReady(RuntimeError):
+    """The tree store has an older schema the engine has not upgraded yet."""
+
+
+class ReadOnlyTreeStore(TreeStore):
+    """``TreeStore`` reads that write nothing, for readers outside the engine (the status
+    command, the UI backend): no lock file, no creation, never an upgrade.
+
+    The admission is the dry run's (``_admit_archive``: a symlink-free home, private
+    single-link files), then a ``mode=ro`` connection and one snapshot per read. A store
+    of an older known schema raises ``StoreNotReady``; any write raises.
+    """
+
+    @contextmanager
+    def _connect(self, *, write):
+        if write:
+            raise PermissionError("read-only tree store")
+        if not self.home.is_absolute():
+            raise StorageRefused("hermes home must be absolute")
+        _admit_archive(self.path)
+        if not self.path.is_file():
+            yield None
+            return
+        conn = sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=30)
+        try:
+            if conn.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID:
+                raise StorageRefused("not an ariadne tree store")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version != SCHEMA_VERSION:
+                if version in MIGRATIONS:
+                    raise StoreNotReady("tree store not upgraded yet")
+                raise StorageRefused("not an ariadne tree store")
+            conn.execute("BEGIN")  # one snapshot for multi-query reads
+            conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchall()
+            yield conn
         finally:
             conn.close()
 
