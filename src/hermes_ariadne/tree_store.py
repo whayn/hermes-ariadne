@@ -578,7 +578,7 @@ class TreeStore:
                 return MappingProxyType({})
             return MappingProxyType(
                 {
-                    row[0]: tuple(row[1:])
+                    row[0]: (row[1], _text(row[2]), *row[3:])
                     for row in conn.execute(
                         "SELECT s.session_id, s.tag, s.title, "
                         "(SELECT date FROM log WHERE position=s.first_position), "
@@ -691,6 +691,82 @@ class TreeStore:
                     (count,),
                 )
             }
+
+    def line_facts(self, parts, *, names=2):
+        """``{part: facts}`` for parts inside the log, in one snapshot. Facts: ``first`` and
+        ``last`` (earliest and latest stored date; log order is not date order, imports keep
+        their own dates), ``undated`` and ``imported`` message counts, ``conversations``,
+        ``titles`` (up to ``names`` conversation titles, most messages first, then in log
+        order) and
+        ``sources`` (up to ``names`` distinct import sources)."""
+        parts = [_part(part) for part in parts]
+        found = {}
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return found
+            for part in parts:
+                bounds = (part.start, part.stop)
+                rows, first, last, imported, undated = conn.execute(
+                    # first/last by instant, not text (imports keep their own UTC offsets): a
+                    # fixed-width Julian day key in front of the exact date; unparsable dates
+                    # stay out of the range
+                    "SELECT count(*), min(k), max(k), coalesce(sum(origin='import'), 0), "
+                    "coalesce(sum(date IS NULL), 0) FROM (SELECT origin, date, "
+                    "CASE WHEN julianday(date) BETWEEN 1000000 AND 9999999 "
+                    "THEN printf('%.9f ', julianday(date)) || date END AS k "
+                    "FROM log WHERE position>=? AND position<?)",
+                    bounds,
+                ).fetchone()
+                if rows != part.count:
+                    continue
+                per = conn.execute(
+                    "SELECT l.session_id, count(*), s.title, s.source, s.origin, "
+                    "min(l.position) FROM log l "
+                    "LEFT JOIN sessions s ON s.session_id=l.session_id "
+                    "WHERE l.position>=? AND l.position<? GROUP BY l.session_id",
+                    bounds,
+                ).fetchall()
+                ranked = sorted(per, key=lambda row: (-row[1], row[5]))  # ties: log order
+                titles = [
+                    _text(row[2]) for row in ranked if isinstance(row[2], (str, bytes)) and row[2]
+                ]
+                sources = sorted(
+                    {
+                        _text(row[3])
+                        for row in per
+                        if row[4] == "import" and isinstance(row[3], (str, bytes))
+                    }
+                )[:names]
+                titles = titles[:names]
+                found[part] = dict(
+                    first=first and first.split(" ", 1)[1],
+                    last=last and last.split(" ", 1)[1],
+                    imported=imported,
+                    undated=undated,
+                    conversations=len(per),
+                    titles=titles,
+                    sources=sources,
+                )
+        return found
+
+    def neighbours(self, session_id, position):
+        """Positions of the previous and next readable (not restricted) message of
+        ``session_id`` around ``position`` (None at either end)."""
+        session_id = _session_id(session_id)
+        if type(position) is not int or position < 0:
+            raise ValueError("invalid position")
+        with self._connect(write=False) as conn:
+            if conn is None:
+                return None, None
+            (before,) = conn.execute(
+                "SELECT max(position) FROM log WHERE session_id=? AND position<? AND restricted=0",
+                (session_id, position),
+            ).fetchone()
+            (after,) = conn.execute(
+                "SELECT min(position) FROM log WHERE session_id=? AND position>? AND restricted=0",
+                (session_id, position),
+            ).fetchone()
+            return before, after
 
     def origins(self, count):
         """``bytes`` with 1 at each of the first ``count`` positions that is an import."""

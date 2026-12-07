@@ -328,11 +328,18 @@ def test_lines_carry_their_build_state(home, log):
     attempt = store.reserve(Part(1, 0), 1, "o", max_jobs=0, max_total_bytes=0)
     store.finish(Part(1, 0), "pair", owner="o", attempt=attempt)
 
+    span = {
+        "first": DATE, "last": DATE, "imported": 0, "undated": 0,
+        "conversations": 1, "titles": [], "sources": [],
+    }  # fmt: skip
+
     def states(position, n):
         return explorer.children(ro(home), position, n, now=100.0)["lines"]
 
     first, second = states(0, 2)
-    assert first == {"id": 0, "n": 1, "text": "first line", "state": "built", "called": False}
+    assert first == {
+        "id": 0, "n": 1, "text": "first line", "state": "built", "called": False, **span
+    }  # fmt: skip
     assert second["text"] == "second" and second["called"] is False
     asking, waiting = states(2, 2)
     assert asking["state"] == "asking" and asking["text"] is None
@@ -340,12 +347,12 @@ def test_lines_carry_their_build_state(home, log):
     retrying, _ = states(4, 2)
     assert retrying == {
         "id": 4, "n": 1, "text": None, "state": "retrying",
-        "failures": 1, "error": "Boom", "retry_in": 60,
+        "failures": 1, "error": "Boom", "retry_in": 60, "retry_at": 160.0, **span,
     }  # fmt: skip
     queued, _ = states(6, 2)
     assert queued["state"] == "queued"
     pair, pending = states(0, 4)
-    assert pair == {"id": 0, "n": 2, "text": "pair", "state": "built", "called": True}
+    assert pair == {"id": 0, "n": 2, "text": "pair", "state": "built", "called": True, **span}
     assert pending["state"] == "waiting"
 
 
@@ -385,6 +392,21 @@ class FinishingStore(ReadOnlyTreeStore):
             return super().open_jobs(count)
         finally:
             self._finish()
+
+
+def test_lines_name_their_dates_and_how_many_of_their_messages_are_imported(home, log):
+    for i in range(5):
+        log.add(f"m{i}", session=f"s{i}", origin="import" if i < 3 else "live")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        # log order is not date order: an import keeps its own, older dates
+        for i, date in enumerate(["2026-03-02", "2026-01-02", "2026-02-02", "2026-04-02", None]):
+            conn.execute("UPDATE log SET date=? WHERE position=?", (date, i))
+    (block, single) = explorer.roots(ro(home))["lines"]
+    assert (block["first"], block["last"], block["imported"]) == ("2026-01-02", "2026-04-02", 3)
+    assert (single["first"], single["last"], single["imported"]) == (None, None, 0)
+    left, right = explorer.children(ro(home), 0, 4)["lines"]
+    assert (left["imported"], right["imported"]) == (2, 1)
+    assert (left["first"], left["last"]) == ("2026-01-02", "2026-03-02")
 
 
 def test_a_summary_finishing_mid_read_is_never_shown_as_waiting(home, log):
@@ -461,3 +483,123 @@ def test_search_from_the_read_only_store_finds_exact_words(home, log):
     )
     (hit,) = result["results"]
     assert hit["id"] == 1 and SENTINEL in hit["preview"] and not result["truncated"]
+
+
+def test_search_hits_and_messages_name_their_conversation_and_lane(home, log):
+    from hermes_ariadne.importer import Importer
+
+    Importer(home).import_batch(
+        "k", [{"role": "user", "content": "trip " + SENTINEL}], title="Trip"
+    )
+    hit = explorer.search(
+        ro(home), home, SENTINEL, limit=5, cursor=None, scan=100, preview_chars=50
+    )["results"][0]
+    assert (hit["title"], hit["origin"]) == ("Trip", "import")
+    page = explorer.read_message(ro(home), home, hit["id"], at=0, max_chars=100)
+    assert page["title"] == "Trip"
+
+
+def test_lines_name_their_conversations_sources_and_undated_messages(home, log):
+    from hermes_ariadne.importer import Importer
+
+    imp = Importer(home)
+    one, two = {"file": "one.json"}, {"file": "two.json"}
+    imp.import_batch(
+        "a", [{"role": "user", "content": f"a{i}"} for i in range(3)], title="Alpha", source=one
+    )
+    imp.import_batch("b", [{"role": "user", "content": "b"}], title="Beta", source=two)
+    imp.import_batch("c", [{"role": "user", "content": "c"}], title="Gamma", source=two)
+    log.add("live", session="live-1")
+    log.add("other", session="live-2")
+    log.add("other again", session="live-2")
+    (block,) = explorer.roots(ro(home))["lines"]  # 8 messages, one line
+    assert block["conversations"] == 5 and block["undated"] == 5  # imports had no timestamps
+    # titled conversations, most messages first, ties in log order (Beta before Gamma)
+    assert block["titles"] == ["Alpha", "Beta"]
+    assert block["sources"] == ['{"file":"one.json"}', '{"file":"two.json"}']
+    left, right = explorer.children(ro(home), 0, 8)["lines"]
+    assert (left["conversations"], left["undated"], left["titles"]) == (2, 4, ["Alpha", "Beta"])
+    assert left["sources"] == ['{"file":"one.json"}', '{"file":"two.json"}']
+    assert (right["conversations"], right["undated"]) == (3, 1)
+    assert (right["titles"], right["sources"]) == (["Gamma"], ['{"file":"two.json"}'])
+
+
+def test_lines_without_a_summary_preview_their_first_readable_message(home, log):
+    log.add("first <b>words</b>   of the archive " + "x" * 400)
+    log.add("second")
+    log.add("third")
+    log.add("fourth")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET restricted=1 WHERE position=2")
+    TreeStore(home).put_node(Part(0, 1), "built leaf")
+    (block,) = explorer.roots(ro(home), home=home)["lines"]
+    assert block["preview"]["role"] == "user"
+    assert block["preview"]["text"].startswith("first <b>words</b> of the archive x")
+    assert len(block["preview"]["text"]) <= explorer.PREVIEW_CHARS
+    first, second = explorer.children(ro(home), 0, 2, home=home)["lines"]
+    assert first["preview"]["text"].startswith("first") and "preview" not in second
+    restricted, fourth = explorer.children(ro(home), 2, 2, home=home)["lines"]
+    assert "preview" not in restricted and fourth["preview"]["text"] == "fourth"
+    (pair, _) = explorer.children(ro(home), 0, 4, home=home)["lines"]
+    assert pair["preview"]["text"].startswith("first")
+    assert "preview" not in explorer.roots(ro(home))["lines"][0]  # no archive, no preview
+    (skipping,) = [explorer.children(ro(home), 2, 2, home=home)["lines"][0]]
+    assert "preview" not in skipping
+
+
+def test_a_restricted_first_message_is_skipped_in_a_group_preview(home, log):
+    for text in ("secret " + SENTINEL, "open text"):
+        log.add(text)
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET restricted=1 WHERE position=0")
+    (pair,) = explorer.roots(ro(home), home=home)["lines"]
+    assert pair["preview"]["text"] == "open text" and SENTINEL not in json.dumps(pair)
+
+
+def test_messages_link_the_previous_and_next_message_of_their_conversation(home, log):
+    log.add("a1", session="a")
+    log.add("b1", session="b")
+    log.add("a2", session="a")
+    log.add("a3", session="a")
+    middle = explorer.read_message(ro(home), home, 2, at=0, max_chars=100)
+    assert (middle["previous"], middle["next"]) == (0, 3)
+    first = explorer.read_message(ro(home), home, 0, at=0, max_chars=100)
+    assert (first["previous"], first["next"]) == (None, 2)
+    alone = explorer.read_message(ro(home), home, 1, at=0, max_chars=100)
+    assert (alone["previous"], alone["next"]) == (None, None)
+
+
+def test_previous_and_next_skip_restricted_messages(home, log):
+    for i in range(3):
+        log.add(f"a{i}", session="a")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        conn.execute("UPDATE log SET restricted=1 WHERE position=1")
+    assert explorer.read_message(ro(home), home, 0, at=0, max_chars=100)["next"] == 2
+    assert explorer.read_message(ro(home), home, 2, at=0, max_chars=100)["previous"] == 0
+
+
+def test_line_dates_compare_instants_not_text(home, log):
+    """Imports keep their own UTC offsets: the range is chosen by instant, shown as stored."""
+    dates = ["2026-01-01T00:30:00+02:00", "2025-12-31T23:00:00Z", "2026-01-01T00:00:00Z", None]
+    for i in range(4):
+        log.add(f"m{i}")
+    with sqlite3.connect(home / "ariadne" / "tree.sqlite3") as conn:
+        for position, date in enumerate(dates):
+            conn.execute("UPDATE log SET date=? WHERE position=?", (date, position))
+    (line,) = explorer.roots(ro(home))["lines"]
+    assert (line["first"], line["last"]) == ("2026-01-01T00:30:00+02:00", "2026-01-01T00:00:00Z")
+    assert line["undated"] == 1
+
+
+def test_retries_carry_their_time_as_well_as_the_wait(home, log):
+    for i in range(2):
+        log.add(long(str(i)))
+    store = TreeStore(home)
+    attempt = store.reserve(Part(0, 0), 1, "o", max_jobs=0, max_total_bytes=0)
+    store.mark(Part(0, 0), "uncertain", "E", owner="o", attempt=attempt, schedule=lambda f: 1000.0)
+    lane = explorer.status(ro(home), now=400.0)["lanes"]["live"]
+    assert (lane["next_retry_in"], lane["next_retry_at"]) == (600, 1000.0)
+    overdue = explorer.status(ro(home), now=5000.0)["lanes"]["live"]
+    assert (overdue["next_retry_in"], overdue["next_retry_at"]) == (0, 1000.0)
+    (line, _) = explorer.children(ro(home), 0, 2, now=400.0)["lines"]
+    assert (line["retry_in"], line["retry_at"]) == (600, 1000.0)
