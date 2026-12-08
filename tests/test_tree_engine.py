@@ -1816,3 +1816,18 @@ def test_search_scan_limit_counts_only_tree_messages(home, monkeypatch):
     found = call(a, "ariadne_search", query="question Zebra")
     assert [r["id"] for r in found["results"]] == [0]
     assert found["truncated"] is False
+
+
+def test_a_bytes_host_column_does_not_stop_archiving_or_selection(home, monkeypatch):
+    # #107: SessionDB rows carry ``display_identity`` as bytes, which JSON cannot hold;
+    # every turn declined as unsupported_shape. The column is dropped, the rest kept.
+    world = World(home, monkeypatch)
+    prior = world.engine("prior")
+    world.turn(prior, "prior", "A", display_identity=b"\x00\xff\x10")
+    world.build(prior)
+    chat = world.engine("desktop", source="desktop")
+    world.ask("desktop", "B")
+    selected, _ = world.select(chat, "desktop", "B")
+    assert selected is not None
+    status = call(chat, "ariadne_memory_status")["selection"]
+    assert status["status"] == "selected"

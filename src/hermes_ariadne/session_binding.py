@@ -263,7 +263,14 @@ class SessionBoundEngine(ContextEngine):
             for r in rows
         ):
             raise ValueError("unsupported canonical binding")
-        return copy.deepcopy(rows)
+        # Raw SQLite BLOB columns (``display_identity``) are host presentation data that
+        # JSON cannot hold; a message never carries bytes. Drop them so one such column
+        # cannot stop archiving and selection (#107). Rows without them are unchanged,
+        # so their event ids stay the same.
+        return [
+            {k: v for k, v in row.items() if not isinstance(v, (bytes, bytearray, memoryview))}
+            for row in copy.deepcopy(rows)
+        ]
 
     def _observe_scope(self, scope):
         rows = self._read(scope, True)
