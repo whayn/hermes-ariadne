@@ -13,7 +13,7 @@ that you select in **both** settings slots:
 | Memory provider | `memory.provider: ariadne-memory` | Profile notes (`ariadne_notes`), one-way mirror of built-in memory writes, recall of relevant notes each turn, `ariadne_import_file` and `ariadne_import` for archiving conversations |
 | Context engine | `context.engine: ariadne` (the engine's own name) | One summary tree per profile over all primary conversations; each request carries the tree view plus this chat's recent messages; tools `ariadne_zoom`, `ariadne_search`, `ariadne_memory_status` |
 
-Status: **experimental prerelease; use a dedicated development profile**. The
+Status: **experimental prerelease (v0.4.0); use a dedicated development profile**. The
 tree replaces the v0.2 rolling summary and past-conversation index. The
 dev-profile results with a real model (one provider) are in
 [Ship gate](#ship-gate); read [Limitations](#limitations) and
@@ -210,7 +210,7 @@ at once. Set `max_jobs` or
 the next one is due (`next_retry_in`), whether a lane is paused (`paused_for`,
 seconds) and how many messages cannot be read at all (`unreadable`); its `retry`
 action asks failed summaries at once and lifts the pause. The v3 tree store
-written by this version cannot be opened by v0.3.0 (no downgrade).
+written by v0.4.0 cannot be opened by v0.3.0 (no downgrade).
 
 ### Settings
 

@@ -1,6 +1,6 @@
 manifest_version: 2
 name: ariadne-memory
-version: "0.3.0"
+version: "0.4.0"
 description: "Long-term memory for Hermes in the style of UniiChat: every conversation archived exactly, one summary tree with zoom and exact search, notes and imports. Experimental; use a dedicated development profile."
 tags: [memory, context-engine, uniichat, summaries, import]
 author: Whayn
