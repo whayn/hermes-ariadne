@@ -816,7 +816,7 @@ class TreeAriadneEngine(SessionBoundEngine):
                 return self._decline("non_primary", scope, incoming=incoming_message)
             self._observe_scope(scope)
             active = self._read(scope, False)
-            self._validated_anchor(request_messages, conversation_messages, active)
+            active = self._validated_anchor(request_messages, conversation_messages, active)
             pin = self._pinned_boundary(scope, incoming_message)
             outcome = self._attempt(
                 scope, shared, request_messages, conversation_messages, active, pin, budget_tokens

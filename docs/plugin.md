@@ -575,6 +575,15 @@ position by position, and each message is its stored row: the same
 client), the same text. Messages the host has not saved yet (an in-flight tool
 loop) are never replaced, so they need no identity.
 
+Hermes stores parallel tool results as they finish but restores a complete tool
+run in call order. Ariadne accounts for that replay reordering only when the
+whole contiguous run has result ids in its owner's call order, the same unique
+`message_uid` values, tool-call ids and content in both copies. It compares and
+maps positions using the same canonical row objects in replay order; archiving
+still uses their original database order,
+so event ids and archived messages do not change. An incomplete, duplicate or
+altered run still declines rather than guessing which message to retire.
+
 Everything else in a message is copied as it is: provider reasoning fields,
 new host keys, and the recalled `<memory-context>` block Hermes adds to the
 user's message. Messages the view replaces leave the request with all of their
