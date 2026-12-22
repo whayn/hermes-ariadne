@@ -4,12 +4,14 @@ The engine replaces an archived prefix of whole exchanges with one view message 
 copies everything else of the request unchanged. So it needs to know only:
 
 * where the host prefix ends (``_leading``: leading system/developer messages);
-* that the request tail, the conversation history and the canonical SessionDB rows
-  line up one-to-one (``correspond``): same roles and tool-call identities position by
-  position, and each history message is its stored row (same ``message_uid``, or
-  without both uids the same text). Each retired message then maps to the log
-  position of its own archived row. Messages after the stored rows (not saved yet)
-  are never retired, so they need no identity (#47);
+* that the request tail and the conversation history line up one-to-one
+  (``correspond``): same roles and tool-call identities position by position,
+  and each history message is its stored row (same ``message_uid``, or without
+  both uids the same text). A complete parallel tool run may be restored in call
+  order rather than database completion order; only an exactly matching run is
+  realigned, using the same canonical row objects. Each retired message then maps
+  to the log position of its own archived row. Messages after the stored rows
+  (not saved yet) are never retired, so they need no identity (#47);
 * that the kept tail keeps every tool result with its call (``_tool_sequence``).
 
 Anything else in a message (provider reasoning carriers, new host keys, the recalled
@@ -112,12 +114,81 @@ def _same_message(message, row):
     )
 
 
+def _align_tool_results(history, active):
+    """Return canonical rows in replay order, without mutating either input list.
+
+    Hermes persists parallel results as they finish, then restores each complete
+    tool run in call order. Align only a complete contiguous run whose result ids
+    equal its owner's call ids and whose messages and rows have the same unique,
+    nonempty uids and pairwise identical shapes.
+    The row objects themselves stay canonical, so their event ids and archive
+    positions are unchanged. Shape, uid and content must all match: realignment
+    must never hide an edited result behind a reused uid. Ambiguous or incomplete
+    runs keep the old positional checks and decline if they do not correspond.
+    """
+    aligned = list(active)
+    start = 0
+    while start < len(active):
+        if active[start].get("role") != "tool":
+            start += 1
+            continue
+        owner = start - 1
+        if not (
+            owner >= 0
+            and history[owner].get("role") == "assistant"
+            and history[owner].get("tool_calls")
+            and active[owner].get("role") == "assistant"
+            and active[owner].get("tool_calls")
+            and _shape(history[owner]) == _shape(active[owner])
+        ):
+            start += 1
+            continue
+        end = start
+        while end < len(active) and active[end].get("role") == "tool":
+            end += 1
+        history_end = end
+        while history_end < len(history) and history[history_end].get("role") == "tool":
+            history_end += 1
+        if end == history_end and end - start > 1:
+            messages = history[start:end]
+            rows = active[start:end]
+            call_ids = _call_ids(history[owner])
+            if call_ids != tuple(message.get("tool_call_id") for message in messages):
+                start = end
+                continue
+            message_uids = [message.get("message_uid") for message in messages]
+            row_uids = [row.get("message_uid") for row in rows]
+            if (
+                all(isinstance(uid, str) and uid for uid in message_uids + row_uids)
+                and len(set(message_uids)) == len(message_uids)
+                and len(set(row_uids)) == len(row_uids)
+                and set(message_uids) == set(row_uids)
+            ):
+                by_uid = {row["message_uid"]: row for row in rows}
+                candidate = [by_uid[uid] for uid in message_uids]
+                if all(
+                    _shape(message) == _shape(row)
+                    and _same_message(message, row)
+                    and (("content" in message) == ("content" in row))
+                    and (
+                        "content" not in message
+                        or canonical_json(message["content"]) == canonical_json(row["content"])
+                    )
+                    for message, row in zip(messages, candidate, strict=True)
+                ):
+                    aligned[start:end] = candidate
+        start = end
+    return aligned
+
+
 def correspond(request, history, active):
-    """Raise ``ValueError`` unless the request tail, history and stored rows line up.
+    """Return the canonical rows in replay order, or raise ``ValueError``.
 
     ``request``: what the host is about to send; ``history``: its conversation
     messages; ``active``: the session's canonical SessionDB rows (a prefix of
     ``history``: messages the host has not saved yet come last and may lack a uid).
+    The returned list contains the same canonical row objects, reordered only
+    where a complete parallel tool run was restored in a different order.
     """
     for messages in (request, history, active):
         if type(messages) is not list or not messages or any(type(m) is not dict for m in messages):
@@ -133,6 +204,7 @@ def correspond(request, history, active):
     for sent, message in zip(tail, history, strict=True):
         if _shape(sent) != _shape(message):
             raise ValueError("request, history and canonical rows do not correspond")
+    active = _align_tool_results(history, active)
     seen = set()
     for message, row in zip(history, active, strict=False):
         if _shape(message) != _shape(row):
@@ -146,3 +218,4 @@ def correspond(request, history, active):
         raise ValueError("history must start with a user exchange")
     if history[-1]["role"] not in {"user", "tool"}:
         raise ValueError("not an incoming request")
+    return active

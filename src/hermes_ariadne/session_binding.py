@@ -284,7 +284,7 @@ class SessionBoundEngine(ContextEngine):
     # -- request correspondence --------------------------------------------------------
 
     def _validated_anchor(self, request, history, active):
-        correspond(request, history, active)
+        return correspond(request, history, active)
 
     @staticmethod
     def _measure(messages):

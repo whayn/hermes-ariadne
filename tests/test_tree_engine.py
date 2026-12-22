@@ -442,6 +442,271 @@ def test_history_and_stored_rows_must_line_up_too(home, monkeypatch):
     assert a.get_status()["selection"]["shape_check"] == "request_alignment"
 
 
+def _reordered_parallel_results(world, engine):
+    """Store one exchange's two results in completion order, not tool-call order."""
+    rows = rows_for("chat-a", "P")
+    call = rows[1]["tool_calls"][0]
+    second = copy.deepcopy(call)
+    second["id"] = second["call_id"] = "call_P2"
+    second["response_item_id"] = "fc_native_P2"
+    rows[1]["tool_calls"].append(second)
+    rows[1]["tool_call_uids"] = json.dumps({"call_P": "occ_P", "call_P2": "occ_P2"})
+    other = copy.deepcopy(rows[2])
+    other["message_uid"] = "P2t"
+    other["content"] = "second result P"
+    other["tool_call_id"] = "call_P2"
+    other["tool_call_uid"] = "occ_P2"
+    rows[2]["content"] = "first result P"
+    rows = rows[:2] + [other, rows[2]] + rows[3:]  # P2t completes before Pt
+    world.db.rows += rows
+    world.complete(engine, "chat-a", "P")
+
+
+def _replay_results_in_call_order(history):
+    first = next(i for i, m in enumerate(history) if m.get("message_uid") == "Pt")
+    second = next(i for i, m in enumerate(history) if m.get("message_uid") == "P2t")
+    history[first], history[second] = history[second], history[first]
+
+
+def test_reordered_parallel_tool_results_select_with_their_own_archive_rows(home, monkeypatch):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "ABC":
+        world.turn(a, "chat-a", tag)
+    _reordered_parallel_results(world, a)
+    world.turn(a, "chat-a", "D")  # P is older than the previous exchange, so it retires
+    world.build(a)
+    world.ask("chat-a", "E")
+    history = restored(world.history_rows("chat-a"))
+    _replay_results_in_call_order(history)
+    captured = {}
+    select_view = tree_engine.pt.select_view
+
+    def capture_selection(**kwargs):
+        captured.update(kwargs)
+        return select_view(**kwargs)
+
+    monkeypatch.setattr(tree_engine.pt, "select_view", capture_selection)
+    result, request = world.select(a, "chat-a", "E", history=history)
+
+    assert result is not None, a.get_status()["selection"]
+    count = assert_shape(result, request)
+    rows = world.history_rows("chat-a")[:-1]  # the incoming E row is not archived yet
+    positions = world.store().positions(
+        "chat-a", [hashlib.sha256(canonical_json(row)).hexdigest() for row in rows]
+    )
+    canonical_positions = {
+        row["message_uid"]: positions[hashlib.sha256(canonical_json(row)).hexdigest()]
+        for row in rows
+    }
+    own = captured["own_positions"]
+    for uid in ("Pt", "P2t"):
+        index = next(i for i, m in enumerate(history) if m.get("message_uid") == uid)
+        assert index < count
+        assert own[index] == canonical_positions[uid]
+    assert canonical_positions["P2t"] < canonical_positions["Pt"]
+    assert result[3:-1] == request[2 + count : -1]
+
+
+def test_reordered_tool_results_with_a_changed_identity_still_decline(home, monkeypatch):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "ABC":
+        world.turn(a, "chat-a", tag)
+    _reordered_parallel_results(world, a)
+    world.turn(a, "chat-a", "D")
+    world.build(a)
+    world.ask("chat-a", "E")
+    history = restored(world.history_rows("chat-a"))
+    _replay_results_in_call_order(history)
+    changed = next(m for m in history if m.get("message_uid") == "Pt")
+    changed["message_uid"] = "not-the-stored-result"
+
+    result, _ = world.select(a, "chat-a", "E", history=history)
+
+    assert result is None
+    assert a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
+def test_reordered_tool_run_must_be_complete_and_exact(home, monkeypatch):
+    for change in ("duplicate", "call", "text", "incomplete"):
+        world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+        a = world.engine("chat-a")
+        for tag in "ABC":
+            world.turn(a, "chat-a", tag)
+        _reordered_parallel_results(world, a)
+        world.turn(a, "chat-a", "D")
+        world.build(a)
+        world.ask("chat-a", "E")
+        history = restored(world.history_rows("chat-a"))
+        _replay_results_in_call_order(history)
+        first = next(m for m in history if m.get("message_uid") == "Pt")
+        second = next(m for m in history if m.get("message_uid") == "P2t")
+        if change == "duplicate":
+            second["message_uid"] = first["message_uid"]
+        elif change == "call":
+            first["tool_call_id"] = "call_P2"
+        elif change == "text":
+            first["content"] += " changed"
+        else:
+            history.remove(second)  # replay lost a result; the canonical row remains
+
+        result, _ = world.select(a, "chat-a", "E", history=history)
+
+        assert result is None, change
+        assert a.get_status()["selection"]["reason"] == "unsupported_shape", change
+
+
+@pytest.mark.parametrize(
+    ("canonical_content", "replay_content"),
+    [("", None), ("", "missing"), (None, ""), ("missing", "")],
+)
+def test_reordered_tool_result_content_must_match_exactly(
+    home, monkeypatch, canonical_content, replay_content
+):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "ABC":
+        world.turn(a, "chat-a", tag)
+    _reordered_parallel_results(world, a)
+    world.turn(a, "chat-a", "D")
+    world.build(a)
+    world.ask("chat-a", "E")
+    history = restored(world.history_rows("chat-a"))
+    _replay_results_in_call_order(history)
+    changed = next(m for m in history if m.get("message_uid") == "Pt")
+    canonical = next(row for row in world.db.rows if row.get("message_uid") == "Pt")
+    if canonical_content == "missing":
+        canonical.pop("content")
+    else:
+        canonical["content"] = canonical_content
+    if replay_content == "missing":
+        changed.pop("content")
+    else:
+        changed["content"] = replay_content
+
+    result, _ = world.select(a, "chat-a", "E", history=history)
+
+    assert result is None, (canonical_content, replay_content)
+    assert a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
+def test_realignment_stops_before_unsaved_parallel_results(home, monkeypatch):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "ABC":
+        world.turn(a, "chat-a", tag)
+    _reordered_parallel_results(world, a)
+    world.build(a)
+    world.ask("chat-a", "D")
+    unflushed = rows_for("chat-a", "D", complete=False)[1:]
+    second_call = copy.deepcopy(unflushed[0]["tool_calls"][0])
+    second_call["id"] = second_call["call_id"] = "call_D2"
+    unflushed[0]["tool_calls"].append(second_call)
+    second_result = copy.deepcopy(unflushed[1])
+    second_result["tool_call_id"] = "call_D2"
+    unflushed.append(second_result)
+    history = restored(world.history_rows("chat-a") + unflushed)
+    _replay_results_in_call_order(history)
+    for message in history[-3:]:
+        message.pop("message_uid", None)
+
+    result, request = world.select(a, "chat-a", "D", history=history)
+    expected_tail = copy.deepcopy(assembled(history)[-3:])
+
+    assert result is not None, a.get_status()["selection"]
+    assert_shape(result, request)
+    assert result[-3:-1] == expected_tail[:-1]
+    assert result[-1]["tool_call_id"] == expected_tail[-1]["tool_call_id"]
+    assert all("message_uid" not in message for message in result[-3:])
+
+
+def test_arbitrary_tool_result_permutation_still_declines():
+    from hermes_ariadne.host_request import correspond
+
+    def row(role, uid, **extra):
+        return {"role": role, "content": uid, "message_uid": uid, **extra}
+
+    active = [
+        row("user", "u"),
+        row("assistant", "a", tool_calls=[{"id": call} for call in ("c1", "c2", "c3")]),
+        *[row("tool", "r" + call[1], tool_call_id=call) for call in ("c2", "c3", "c1")],
+        row("user", "next"),
+    ]
+    by_uid = {row["message_uid"]: row for row in active}
+    # Neither database order (c2,c3,c1) nor call order (c1,c2,c3).
+    history = [
+        active[0],
+        active[1],
+        *[by_uid["r" + call[1]] for call in ("c2", "c1", "c3")],
+        active[-1],
+    ]
+    request = [{"role": "system", "content": "host"}, *history]
+
+    try:
+        correspond(request, history, active)
+    except ValueError as error:
+        assert str(error) == "request, history and canonical rows do not correspond"
+    else:
+        raise AssertionError("an arbitrary result permutation was accepted")
+
+
+def test_realignment_rejects_ambiguous_rows_before_global_identity_checks():
+    from hermes_ariadne.host_request import _align_tool_results
+
+    def row(uid, call):
+        return {"role": "tool", "content": uid, "message_uid": uid, "tool_call_id": call}
+
+    owner = {
+        "role": "assistant",
+        "content": "a",
+        "message_uid": "a",
+        "tool_calls": [{"id": "c1"}, {"id": "c2"}],
+    }
+    first, second = row("u1", "c1"), row("u2", "c2")
+    duplicate = row("u1", "c2")
+    missing = {k: v for k, v in first.items() if k != "content"}
+    # Duplicate uids map both replay messages to one canonical row. Their distinct
+    # call ids make the pairwise shape check reject that ambiguous candidate; the
+    # explicit uniqueness checks refuse it earlier as defence in depth.
+    for name, messages, rows, reordered in (
+        ("valid call-order replay", [first, second], [second, first], True),
+        ("identical missing content", [missing, second], [second, missing], True),
+        (
+            "identical structured content",
+            [{**first, "content": {"value": [1, True, None]}}, second],
+            [second, {**first, "content": {"value": [1, True, None]}}],
+            True,
+        ),
+        (
+            "structured number versus boolean",
+            [{**first, "content": {"value": 1}}, second],
+            [second, {**first, "content": {"value": True}}],
+            False,
+        ),
+        (
+            "structured integer versus float",
+            [{**first, "content": {"value": 1}}, second],
+            [second, {**first, "content": {"value": 1.0}}],
+            False,
+        ),
+        ("duplicate replay uids", [first, duplicate], [second, first], False),
+        ("duplicate canonical uids", [first, second], [duplicate, first], False),
+        (
+            "wrong result shape",
+            [first, second],
+            [second, row("u1", "c2")],
+            False,
+        ),
+    ):
+        history = [owner, *messages]
+        active = [owner, *rows]
+        aligned = _align_tool_results(history, active)
+        assert len(aligned) == len(active), name
+        same_objects = all(new is old for new, old in zip(aligned, active, strict=True))
+        assert same_objects is not reordered, name
+
+
 def test_duplicate_uids_decline(home, monkeypatch):
     world, a = _tolerant_world(home, monkeypatch)
     history = restored(world.history_rows("chat-a"))
