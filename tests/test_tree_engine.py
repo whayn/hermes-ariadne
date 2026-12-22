@@ -557,6 +557,40 @@ def test_reordered_tool_run_must_be_complete_and_exact(home, monkeypatch):
         assert a.get_status()["selection"]["reason"] == "unsupported_shape", change
 
 
+@pytest.mark.parametrize(
+    ("canonical_content", "replay_content"),
+    [("", None), ("", "missing"), (None, ""), ("missing", "")],
+)
+def test_reordered_tool_result_content_must_match_exactly(
+    home, monkeypatch, canonical_content, replay_content
+):
+    world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
+    a = world.engine("chat-a")
+    for tag in "ABC":
+        world.turn(a, "chat-a", tag)
+    _reordered_parallel_results(world, a)
+    world.turn(a, "chat-a", "D")
+    world.build(a)
+    world.ask("chat-a", "E")
+    history = restored(world.history_rows("chat-a"))
+    _replay_results_in_call_order(history)
+    changed = next(m for m in history if m.get("message_uid") == "Pt")
+    canonical = next(row for row in world.db.rows if row.get("message_uid") == "Pt")
+    if canonical_content == "missing":
+        canonical.pop("content")
+    else:
+        canonical["content"] = canonical_content
+    if replay_content == "missing":
+        changed.pop("content")
+    else:
+        changed["content"] = replay_content
+
+    result, _ = world.select(a, "chat-a", "E", history=history)
+
+    assert result is None, (canonical_content, replay_content)
+    assert a.get_status()["selection"]["reason"] == "unsupported_shape"
+
+
 def test_realignment_stops_before_unsaved_parallel_results(home, monkeypatch):
     world = World(home, monkeypatch, TreeSettings(tail_bytes=0))
     a = world.engine("chat-a")
@@ -631,13 +665,33 @@ def test_realignment_rejects_ambiguous_rows_before_global_identity_checks():
     }
     first, second = row("u1", "c1"), row("u2", "c2")
     duplicate = row("u1", "c2")
+    missing = {k: v for k, v in first.items() if k != "content"}
     # Duplicate uids map both replay messages to one canonical row. Their distinct
     # call ids make the pairwise shape check reject that ambiguous candidate; the
     # explicit uniqueness checks refuse it earlier as defence in depth.
     for name, messages, rows, reordered in (
         ("valid call-order replay", [first, second], [second, first], True),
-        ("duplicate replay uids", [first, duplicate], [duplicate, first], False),
-        ("duplicate canonical uids", [first, duplicate], [duplicate, first], False),
+        ("identical missing content", [missing, second], [second, missing], True),
+        (
+            "identical structured content",
+            [{**first, "content": {"value": [1, True, None]}}, second],
+            [second, {**first, "content": {"value": [1, True, None]}}],
+            True,
+        ),
+        (
+            "structured number versus boolean",
+            [{**first, "content": {"value": 1}}, second],
+            [second, {**first, "content": {"value": True}}],
+            False,
+        ),
+        (
+            "structured integer versus float",
+            [{**first, "content": {"value": 1}}, second],
+            [second, {**first, "content": {"value": 1.0}}],
+            False,
+        ),
+        ("duplicate replay uids", [first, duplicate], [second, first], False),
+        ("duplicate canonical uids", [first, second], [duplicate, first], False),
         (
             "wrong result shape",
             [first, second],

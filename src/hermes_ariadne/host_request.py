@@ -169,8 +169,11 @@ def _align_tool_results(history, active):
                 if all(
                     _shape(message) == _shape(row)
                     and _same_message(message, row)
-                    and _text(message.get("content"), row.get("role"))
-                    == _text(row.get("content"), row.get("role"))
+                    and (("content" in message) == ("content" in row))
+                    and (
+                        "content" not in message
+                        or canonical_json(message["content"]) == canonical_json(row["content"])
+                    )
                     for message, row in zip(messages, candidate, strict=True)
                 ):
                     aligned[start:end] = candidate
