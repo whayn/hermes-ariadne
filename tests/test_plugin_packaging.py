@@ -15,6 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "ariadne-memory"  # #104: `ariadne` is another community plugin's name
 
 
+def test_release_version_is_aligned_across_user_visible_manifests():
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    version = project["version"]
+    package = (ROOT / "src" / "hermes_ariadne" / "__init__.py").read_text(encoding="utf-8")
+    assert f'__version__ = "{version}"' in package
+    assert _manifest_value("version") == f'"{version}"'
+    dashboard = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
+    assert dashboard["version"] == version
+
+
 def test_root_pyproject_declares_nothing_for_hermes_to_install():
     document = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = document["project"]
