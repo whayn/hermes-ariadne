@@ -6,6 +6,7 @@ second profile installing Ariadne would fail with duplicate workspace members,
 and the package would be installed into Hermes's managed environment.
 """
 
+import importlib.util
 import json
 import re
 import tomllib
@@ -18,8 +19,12 @@ NAME = "ariadne-memory"  # #104: `ariadne` is another community plugin's name
 def test_release_version_is_aligned_across_user_visible_manifests():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     version = project["version"]
-    package = (ROOT / "src" / "hermes_ariadne" / "__init__.py").read_text(encoding="utf-8")
-    assert f'__version__ = "{version}"' in package
+    spec = importlib.util.spec_from_file_location(
+        "_ariadne_release_version_check", ROOT / "src" / "hermes_ariadne" / "__init__.py"
+    )
+    package = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(package)
+    assert package.__version__ == version
     assert _manifest_value("version") == f'"{version}"'
     dashboard = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
     assert dashboard["version"] == version
